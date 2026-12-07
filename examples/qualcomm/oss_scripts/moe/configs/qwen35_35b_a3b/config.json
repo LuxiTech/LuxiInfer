@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "model_family": "qwen35",
+  "default_target": "SM8975",
+  "model": {
+    "quantization": {
+      "attention": "gptq",
+      "vision": "w8a16_gptq",
+      "head": "w4a16_gptq",
+      "expert_gptq_only": true
+    }
+  },
+  "export": {
+    "source": "safetensors",
+    "calib_image_dataset": "coco128",
+    "deploy_runtime": true
+  },
+  "targets": {
+    "SM8750": {
+      "model": {
+        "context": {
+          "max_seq_len": 2048
+        },
+        "generation": {
+          "enable_thinking": false
+        },
+        "schedule": {
+          "cache_experts": 64,
+          "read_chunk_kib": 512,
+          "decode_hit_first": false,
+          "decode_ready_io": false,
+          "overlap_feedback": false
+        },
+        "cache": {
+          "state_swap": false
+        }
+      },
+      "runtime": {
+        "prefill_io_workers": 8
+      }
+    },
+    "SM8850": {
+      "model": {
+        "context": {
+          "max_seq_len": 2048
+        },
+        "generation": {
+          "enable_thinking": false
+        },
+        "schedule": {
+          "cache_experts": 64,
+          "read_chunk_kib": 512,
+          "prefill_io_workers": 16
+        }
+      }
+    },
+    "SM8975": {}
+  }
+}

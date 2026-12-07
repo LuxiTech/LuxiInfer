@@ -1,0 +1,159 @@
+# System files
+.DS_Store
+
+# Python environment and cache
+.hypothesis
+.mypy_cache/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Build and tool-generated files
+arm_test/
+riscv_test/
+buck-out/
+buck2-bin/
+build/
+cmake-android-out/
+cmake-ios-out/
+cmake-out*
+cmake-out-android/
+backends/webgpu/third-party/
+build-android/
+build-x86/
+build-direct/
+dist/
+arm-scratch/
+executorch.egg-info
+
+# MLX delegate code generated in-tree from backends/mlx/serialization/schema.fbs
+# by generate.py, which the MLX backend runs at build time.
+backends/mlx/_generated_inspector.py
+backends/mlx/runtime/MLXLoader.cpp
+backends/mlx/runtime/MLXLoader.h
+backends/mlx/runtime/schema_generated.h
+backends/mlx/serialization/_generated/
+backends/mlx/serialization/_generated_serializers.py
+backends/mlx/serialization/mlx_graph_schema.py
+pip-out/
+build-profiling/
+**/ddr_*_temp
+
+llama-output/*
+llama_qnn/*
+
+run.log*
+
+mybuild.sh
+
+# Any exported models and profiling outputs
+*.bin
+*.model
+*.etdump
+tokenizer.json
+*.pte
+*.ptd
+!test_bpe_tokenizer.bin
+!test_tiktoken_tokenizer.model
+# Arduino examples ship a model, so build_arduino_library.sh has something to
+# turn into the model.h their sketches include. 1.1 KB for the add models,
+# 53 KB for the keyword spotting DS-CNN.
+!examples/arduino/examples/*/model.pte
+
+# Editor temporaries
+*.idea
+*.sw[a-z]
+*~
+.~lock.*
+
+# Xcode
+xcuserdata/
+.build/
+.swiftpm/
+*.xcworkspace/
+*.xcframework/
+
+# clangd
+.cache/
+
+# misc
+/.vscode/
+*.so
+*.dylib
+/cmake_wrapper.sh
+/data/
+/devtools/bundled_program/serialize/*.fbs
+/exir/_serialize/program.fbs
+/exir/_serialize/scalar_type.fbs
+/include/
+/share/
+/version.py
+/src/executorch/include/
+/src/executorch/lib/
+/src/executorch/share/
+/src/executorch/version.py
+*_etdump
+CMakeUserPresets.json
+
+# Android
+*.aar
+
+# Windows
+*.dll
+*.pyd
+
+# Zephyr
+zephyr_dev_root/
+zephyr_dev_root.backup.*/
+
+# Agents
+.claude/*.local.*
+extension/pybindings/mlx.metallib
+examples/qualcomm/oss_scripts/llama/generate_single_weight_heatmaps.py
+examples/qualcomm/oss_scripts/llama/weigh_comparison.py
+examples/qualcomm/oss_scripts/llama/weight_change.py
+examples/qualcomm/oss_scripts/llama/weight_comparison.py
+
+weight_analysis/
+weight_heatmaps/
+
+run*.log*
+java_pid*.hprof
+llama-output/
+llama_qnn/
+luxi/
+*output-qnn/
+*.pt
+*.pte
+*.pth
+
+mybuild.sh
+attention-debug/
+forward.dlc
+
+examples/qualcomm/oss_scripts/llama/pte_compare.py
+transformers_test.py
+
+.claude/skills/hunter-qualcomm-refresh
+.claude/skills/hunter-qualcomm-merge
+
+examples/qualcomm/oss_scripts/llama/qwen35_adaptation_status.txt
+
+test.sh
+export.sh
+
+export.log-*
+examples/qualcomm/oss_scripts/llama/qwen35_qualcomm_adaptation_ppt_outline.txt
+
+bench_0622_0620_test/
+charts/
+qwen_mha2sha_attention_test_record.txt
+.Package.swift/backend_mlx_resources/*.metallib
+
+# Local calibration data and historical experiments (kept outside source control)
+/.mv
+/bench_0625_0625_test/
+/examples/qualcomm/oss_scripts/llama/artifacts/BAAI/
+/examples/qualcomm/oss_scripts/llama/assets/samples/luxi_*
+Instagram-competitors-analysis-report-template-1-1024x853.png

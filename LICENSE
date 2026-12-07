@@ -1,0 +1,244 @@
+LuxiInfer Licensing Terms
+========================
+
+LuxiInfer is based on ExecuTorch 1.5.0 (upstream commit
+f7140a46ff38e919c557d45b102d3ff26097c8c9).
+
+Part I reproduces the upstream BSD license for ExecuTorch. Files derived
+from upstream retain their original license notices. Other third-party
+components are governed by their respective licenses.
+
+Part II applies to LuxiInfer source files authored in full by
+深圳陆兮科技有限公司 (LuxiTech Co., Ltd.) and marked in their headers
+with both its copyright notice and LicenseRef-LuxiTech-NC. It also applies
+to the object code compiled from those files. Rights already granted for
+earlier distributions remain subject to the terms of those distributions.
+
+Part I. ExecuTorch
+------------------
+
+BSD License
+
+For "ExecuTorch" software
+
+Copyright (c) Meta Platforms, Inc. and affiliates.
+Copyright 2023 Arm Limited and/or its affiliates.
+Copyright (c) Qualcomm Innovation Center, Inc.
+Copyright (c) 2023 Apple Inc.
+Copyright (c) 2024 MediaTek Inc.
+Copyright 2023 NXP
+Copyright (c) 2025 Samsung Electronics Co. LTD
+Copyright (c) Intel Corporation
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+ * Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+ * Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+ * Neither the name Meta nor the names of its contributors may be used to
+   endorse or promote products derived from this software without specific
+   prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Part II. LuxiTech source files
+------------------------------
+
+SOURCE-AVAILABLE NON-COMMERCIAL LICENSE
+Version 1.0
+
+Copyright (c) 2026 深圳陆兮科技有限公司 (LuxiTech Co., Ltd.)
+All rights reserved except as expressly licensed herein.
+
+Scope and Copyright Ownership
+
+深圳陆兮科技有限公司 (LuxiTech Co., Ltd.) owns the copyright in each
+LuxiInfer source file that the company authored in full and distributes with
+both its copyright notice and the LicenseRef-LuxiTech-NC identifier in the
+file header. The company retains that copyright when it grants permission to
+use, reproduce, modify, or distribute those files under this License.
+
+1. Definitions
+
+"Licensor" means 深圳陆兮科技有限公司 (LuxiTech Co., Ltd.), the entity granting this License.
+"Software" means the source files identified under Scope and Copyright
+Ownership above and the object code compiled from those files.
+"You" means the person or legal entity exercising rights under this License.
+"Modified Work" means modifications, adaptations, or derivative works of the
+Software to the extent they contain or derive from material covered by this
+License.
+"Commercial Use" means any exercise of rights under this License primarily
+intended for commercial advantage, business operations, or monetary
+compensation, whether direct or indirect, and whether or not a profit is
+actually earned. Commercial Use includes, without limitation:
+  (a) selling, licensing for a fee, or otherwise commercially distributing the
+      Software or a Modified Work;
+  (b) integrating the Software or a Modified Work into a commercial product,
+      firmware, hardware device, SDK, application, or paid service;
+  (c) providing commercial hosting, SaaS, API, cloud, consulting, or other
+      services using the Software or a Modified Work;
+  (d) using the Software or a Modified Work for internal business operations,
+      commercial research and development, product evaluation, prototyping,
+      or proof-of-concept work intended for a commercial project; and
+  (e) using the Software or a Modified Work to perform commercial contracts,
+      generate business revenue, or deliver commercial projects to customers.
+"Non-Commercial Use" means use that is not Commercial Use, including personal
+learning, hobby projects, teaching, and genuinely non-commercial scientific
+research. The absence of a fee, a nonprofit status, or the receipt of research
+funding does not by itself determine whether a particular use is commercial.
+
+2. Acceptance and Copyright License
+
+By exercising rights granted under this License, You agree to its terms.
+Subject to continuing compliance with this License, the Licensor grants You
+a worldwide, royalty-free, non-exclusive, non-transferable copyright license
+to use, reproduce, study, modify, and create Modified Works of the Software,
+and to distribute the Software or Modified Works as permitted by Section 5,
+solely for Non-Commercial Use, for the duration of the applicable copyright.
+No right to sublicense the Licensor's material is granted. Recipients of a
+permitted distribution receive their rights in that material directly from the
+Licensor under this License.
+Nothing in this License limits rights that You have independently under
+applicable law, including statutory exceptions to copyright and patent rights.
+
+3. Patent License
+
+Subject to the terms of this License, the Licensor grants You a worldwide,
+royalty-free, non-exclusive, non-transferable patent license, solely for
+Non-Commercial Use, to make, have made for You, use, import, and distribute
+the Software or Modified Works as permitted by this License. This grant
+covers only patent claims that the Licensor has the authority to license
+and that are necessarily infringed by the Software as supplied by the Licensor.
+It does not extend to claims infringed solely because of modifications or
+combinations with other technology.
+If You initiate patent litigation alleging that the Software as supplied
+by the Licensor infringes a patent, the patent license granted to You under
+this Section terminates on the date such litigation is initiated, to the
+extent permitted by applicable law.
+
+4. Commercial Use and Separate Licensing
+
+Commercial Use is not authorized under this License. Before commencing any
+Commercial Use of the Software or a Modified Work containing material covered
+by this License, You must obtain a separate, express written commercial
+license from the Licensor or another party authorized by the Licensor.
+Public access to the source code, the absence of a purchase price, or an
+informal communication does not constitute commercial authorization.
+The Licensor may offer the Software under different license terms to other
+parties, including under separately negotiated commercial licenses.
+Commercial licensing inquiries: https://www.luxitech.cn/
+
+5. Redistribution and Modifications
+
+You may distribute copies of the Software and Modified Works in source or
+object form for Non-Commercial Use only, provided that You:
+  (a) include a complete copy of this License with each distribution;
+  (b) retain applicable copyright, patent, attribution, and other legal
+      notices in the distributed materials, including those in any NOTICE
+      file, except notices that do not pertain to the distributed materials;
+  (c) clearly identify material modifications, for example in modified source
+      files or in an accompanying change notice, so that recipients are not
+      misled about the origin of the changes;
+  (d) keep all material covered by this License, including the Licensor's
+      material within a Modified Work, subject to this License; do not grant
+      recipients commercial rights in that material or represent that such
+      rights have been granted; and
+  (e) do not impose terms or technical restrictions on the Licensor's material
+      that prevent recipients from exercising the rights granted directly to
+      them by this License.
+You may include separate license terms for Your own original contributions,
+provided they do not purport to relicense the Licensor's material or otherwise
+conflict with these conditions. This License does not require publication of
+private modifications or disclosure of corresponding source code with object
+code distributions. Third-party license obligations may require otherwise.
+
+6. Ownership and Contributions
+
+The Software is licensed, not sold. All rights in the Licensor's original
+material that are not expressly granted remain with the Licensor. Rights in
+third-party material remain with their respective rights holders.
+You retain any copyright You lawfully own in Your original modifications and
+contributions, subject to the Licensor's rights in the underlying Software.
+No ownership of such contributions is transferred by this License alone.
+The terms governing contributions submitted to the Licensor for inclusion in
+the Software, including any commercial relicensing rights or assignment of
+copyright, must be established by a separate contribution agreement or other
+express written consent of the relevant rights holders.
+
+7. Trademarks and Branding
+
+This License grants no rights to use the Licensor's trade names, trademarks,
+service marks, logos, or other branding, except for truthful identification
+of the origin of the Software, retention of required notices, or uses
+otherwise permitted by applicable law. You may not imply sponsorship,
+certification, endorsement, or affiliation by the Licensor without its prior
+written permission. No trademark ownership is transferred by this License.
+
+8. Third-Party Materials
+
+Components identified as subject to separate licenses remain governed by
+those licenses. This License neither withdraws nor restricts rights granted
+independently under such third-party licenses. You must comply with all
+applicable third-party license terms. Nothing in this License grants rights
+in material the Licensor has no authority to license.
+
+9. Termination
+
+If You breach the terms of this License, the rights granted to You under this
+License terminate automatically, to the extent permitted by applicable law.
+Upon termination, You must cease activities requiring the terminated rights,
+including unauthorized Commercial Use and redistribution, unless and until
+You obtain express written reinstatement or a separate license.
+Termination does not affect independently granted rights or the rights of
+recipients who received the Software in compliance with this License and
+continue to comply with it. The provisions concerning ownership, trademarks,
+third-party materials, disclaimers, limitation of liability, and the
+consequences of termination survive termination as applicable.
+
+10. Disclaimer of Warranty
+
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE SOFTWARE IS PROVIDED
+"AS IS" AND "AS AVAILABLE", WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+WHETHER EXPRESS, IMPLIED, OR STATUTORY, INCLUDING WARRANTIES OF TITLE,
+NON-INFRINGEMENT, MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE,
+ACCURACY, SECURITY, OR AVAILABILITY. YOU ASSUME THE RISKS ASSOCIATED WITH
+YOUR USE OF THE SOFTWARE. NO SUPPORT, MAINTENANCE, OR UPDATES ARE PROMISED.
+
+11. Limitation of Liability
+
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE LICENSOR AND ITS
+CONTRIBUTORS SHALL NOT BE LIABLE FOR DAMAGES ARISING FROM OR RELATING TO
+THIS LICENSE OR THE SOFTWARE, INCLUDING DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, CONSEQUENTIAL, OR PUNITIVE DAMAGES, LOSS OF DATA,
+REVENUE, PROFITS, OR BUSINESS INTERRUPTION, UNDER ANY THEORY OF LIABILITY,
+EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+NOTHING IN THIS LICENSE EXCLUDES OR LIMITS LIABILITY THAT CANNOT LAWFULLY
+BE EXCLUDED OR LIMITED.
+
+12. General Provisions
+
+If a provision of this License is held unenforceable, it shall be applied to
+the maximum extent permitted by law, and the remaining provisions shall
+remain effective. A failure to enforce a provision does not constitute a
+waiver. This License does not alter a separate written agreement between You
+and the Licensor that expressly governs Your use of the Software. A later
+license version does not automatically amend rights validly granted under
+this version. In the event of inconsistency between the English text of this
+License and a translation, the English text controls, subject to mandatory
+applicable law.
+
+END OF TERMS

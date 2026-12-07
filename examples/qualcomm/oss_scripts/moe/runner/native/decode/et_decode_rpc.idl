@@ -1,0 +1,21 @@
+/*
+ * This file is part of LuxiInfer.
+ * Copyright (c) 2026 深圳陆兮科技有限公司 (LuxiTech Co., Ltd.)
+ * SPDX-License-Identifier: LicenseRef-LuxiTech-NC
+ *
+ * See LICENSES/LicenseRef-LuxiTech-NC.txt for the full terms.
+ * Commercial use requires a separate written license: https://www.luxitech.cn/
+ */
+
+#include "AEEStdDef.idl"
+#include "remote.idl"
+interface et_decode_rpc : remote_handle64 {
+ AEEResult run(in sequence<float> hidden,in sequence<long> ids,in sequence<float> scores,in sequence<float> shared,in sequence<long> descriptor,rout sequence<float> result);
+ // Preserve the method numbers of deployed FastRPC clients.
+ AEEResult reserved(rout sequence<float> result);
+ AEEResult run_mapped(in sequence<long> descriptors);
+ AEEResult release_io();
+ AEEResult release_fds(in sequence<long> descriptors);
+ AEEResult configure_banks(in sequence<long> descriptors);
+ AEEResult serve(in long mailbox_fd);
+};

@@ -1,0 +1,29 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "sm8850",
+      "displayName": "SM8850 JNI, QNN 2.51",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../../../../build/moe/qwen35-jni-sm8850",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_TOOLCHAIN_FILE": "$env{ANDROID_NDK_ROOT}/build/cmake/android.toolchain.cmake",
+        "ANDROID_ABI": "arm64-v8a",
+        "ANDROID_PLATFORM": "android-28",
+        "ANDROID_STL": "c++_static",
+        "MOE_BUILD_DIR": "${sourceDir}/../../../../build/moe/qwen35-35B-A3B-sm8850",
+        "EXECUTORCH_ANDROID_BUILD": "${sourceDir}/../../../../build-android",
+        "QNN_SDK_ROOT": "$env{QNN_SDK_ROOT}",
+        "HEXAGON_SDK_ROOT": "$env{HEXAGON_SDK_ROOT}"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "sm8850",
+      "configurePreset": "sm8850",
+      "jobs": 3
+    }
+  ]
+}

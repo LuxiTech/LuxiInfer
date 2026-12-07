@@ -1,0 +1,32 @@
+/*
+ * This file is part of LuxiInfer.
+ * Copyright (c) 2026 深圳陆兮科技有限公司 (LuxiTech Co., Ltd.)
+ * SPDX-License-Identifier: LicenseRef-LuxiTech-NC
+ *
+ * See LICENSES/LicenseRef-LuxiTech-NC.txt for the full terms.
+ * Commercial use requires a separate written license: https://www.luxitech.cn/
+ */
+
+{
+  global:
+    JNI_OnLoad;
+    Java_org_pytorch_executorch_extension_llm_Qwen35MoeModule_createWithSamplingNative;
+    Java_org_pytorch_executorch_extension_llm_Qwen35MoeModule_loadNative;
+    Java_org_pytorch_executorch_extension_llm_Qwen35MoeModule_generateNative;
+    Java_org_pytorch_executorch_extension_llm_Qwen35MoeModule_generateDefaultNative;
+    Java_org_pytorch_executorch_extension_llm_Qwen35MoeModule_stopNative;
+    Java_org_pytorch_executorch_extension_llm_Qwen35MoeModule_resetNative;
+    Java_org_pytorch_executorch_extension_llm_Qwen35MoeModule_closeNative;
+    et_infer_open;
+    et_infer_open_v2;
+    et_infer_load;
+    et_infer_generate;
+    et_infer_generate_with_report;
+    et_infer_stop;
+    et_infer_reset;
+    et_infer_close;
+    et_infer_last_error;
+    et_infer_run_chat;
+  local:
+    *;
+};
