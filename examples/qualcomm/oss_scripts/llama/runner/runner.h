@@ -11,9 +11,11 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include <executorch/examples/qualcomm/oss_scripts/llama/runner/attention_sink_rope_runner.h>
@@ -61,8 +63,8 @@ class Runner : public executorch::extension::llm::IRunner {
       const std::string& decoder_model,
       const std::string& model_path,
       const std::string& tokenizer_path,
-      const std::string& performance_output_path,
       const std::string& dump_logits_path,
+      const std::string& performance_output_path,
       const float temperature = 0.8f,
       const int eval_mode = EvalMode::kHybrid,
       const bool shared_buffer = false,
@@ -71,11 +73,12 @@ class Runner : public executorch::extension::llm::IRunner {
       const int gcap = 0,
       std::unique_ptr<tokenizers::Tokenizer> tokenizer = nullptr,
       std::unique_ptr<executorch::extension::Module>
-          attention_sink_rope_module = nullptr);
+          attention_sink_rope_module = nullptr,
+      const float repetition_penalty = 1.0f,
+      const size_t repeat_last_n = RepetitionPenalty::kDefaultWindowSize);
 
   bool is_loaded() const override;
   executorch::runtime::Error load() override;
-  // TODO: Support echo and warming
   executorch::runtime::Error generate(
       const std::string& prompt,
       const executorch::extension::llm::GenerationConfig& config,
@@ -88,15 +91,37 @@ class Runner : public executorch::extension::llm::IRunner {
       bool tokenized_prompt,
       const executorch::extension::llm::GenerationConfig& config,
       std::function<void(const std::string&)> token_callback = {},
-      std::function<void(const executorch::llm::Stats&)> stats_callback = {});
-  void stop() override {};
-  void reset() override {};
-  executorch::runtime::Result<DecoderModelVersion> get_decoder_model_version();
+      std::function<void(const executorch::llm::Stats&)> stats_callback = {},
+      bool log_input = true);
+  void stop() override;
+  void reset() override;
+  bool has_history() const {
+    return cur_pos_ > 0 || pending_token_.has_value();
+  }
+  // A completed turn leaves its last sampled token pending. A cancelled
+  // prefill can instead leave only a committed prefix of the user message.
+  bool can_start_chat_turn() const {
+    return context_valid_ && (cur_pos_ == 0 || pending_token_.has_value());
+  }
+  std::string format_chat_turn(
+      const std::string& prompt,
+      const std::string& system_prompt,
+      bool thinking = true) const;
+  bool has_unfinished_response() const {
+    return pending_token_ && !token_generator_->is_eos(*pending_token_);
+  }
+  executorch::runtime::Result<DecoderModelVersion> get_decoder_model_version()
+      const;
 
  private:
+  // QNN must release DSP cache mappings before their RPC allocations are freed.
+  std::unique_ptr<IMemAlloc> buffer_manager_;
+  std::unique_ptr<KVManager> kv_manager_;
   std::unique_ptr<executorch::extension::Module> module_;
   std::unique_ptr<executorch::extension::Module> attention_sink_rope_module_;
   int32_t context_len_{0};
+  int32_t prompt_ar_len_{1};
+  std::atomic<bool> stop_requested_{false};
 
   int ngram_{0};
   int window_{0};
@@ -106,17 +131,21 @@ class Runner : public executorch::extension::llm::IRunner {
   // global/local architecture.
   CacheMode cache_mode_{CacheMode::StaticCahce};
   int64_t cur_pos_{0};
+  std::optional<uint64_t> pending_token_;
+  bool context_valid_{true};
+  std::optional<uint64_t> bos_token_;
+  uint64_t eos_token_{0};
 
   std::string tokenizer_path_;
   std::string performance_output_path_;
   std::string dump_logits_path_;
   float temperature_;
+  float repetition_penalty_;
+  size_t repeat_last_n_;
   EvalMode eval_mode_;
   bool shared_buffer_;
 
   DecoderModelVersion decoder_model_version_;
-  std::unique_ptr<IMemAlloc> buffer_manager_;
-  std::unique_ptr<KVManager> kv_manager_;
   std::unique_ptr<tokenizers::Tokenizer> tokenizer_;
   std::unique_ptr<DecoderRunner> decoder_runner_;
   std::unique_ptr<AttentionSinkRopeRunner> attention_sink_rope_runner_;

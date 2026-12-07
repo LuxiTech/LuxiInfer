@@ -8,6 +8,7 @@
 #pragma once
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace executorch {
@@ -23,7 +24,7 @@ class QnnOpPackageManager {
   QnnOpPackageManager& operator=(const QnnOpPackageManager& rhs) = delete;
   QnnOpPackageManager& operator=(QnnOpPackageManager&& rhs) = delete;
 
-  bool Add(std::string qnn_op_name);
+  bool Add(std::string path, const char* htp_provider = nullptr);
 
   bool Has(std::string qnn_op_name);
 
@@ -31,9 +32,15 @@ class QnnOpPackageManager {
 
   void Clear();
 
+  bool HasHtpPackageAbi(const char* provider, const char* abi) const;
+
  private:
-  std::unordered_set<std::string> qnn_op_package_path_set_;
-  std::mutex table_mutex_;
+  struct Package {
+    std::string htp_provider;
+    std::unordered_set<std::string> abis;
+  };
+  std::unordered_map<std::string, Package> packages_;
+  mutable std::mutex table_mutex_;
 };
 
 } // namespace qnn

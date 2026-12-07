@@ -21,6 +21,13 @@ target_sources(
   PRIVATE ${CMAKE_CURRENT_LIST_DIR}/QnnExecuTorchBackend.cpp
 )
 
+if(ANDROID)
+  target_sources(qnn_executorch_backend PRIVATE QnnDevice.cpp QnnDeviceJni.cpp)
+  install(FILES QnnDevice.h QnnModelStore.h
+          DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/executorch/backends/qualcomm/runtime
+  )
+endif()
+
 # qnn_manager
 target_sources(
   qnn_manager

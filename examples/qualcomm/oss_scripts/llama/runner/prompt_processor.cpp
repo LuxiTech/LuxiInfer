@@ -8,6 +8,7 @@
 
 #include <c10/util/safe_numerics.h>
 #include <executorch/examples/qualcomm/oss_scripts/llama/runner/prompt_processor.h>
+#include <algorithm>
 #include <numeric>
 using executorch::aten::TensorImpl;
 using executorch::runtime::EValue;
@@ -41,8 +42,7 @@ PromptProcessor::PromptProcessor(
   }
 
   attention_mask_.dtype = attention_mask->scalar_type();
-  attention_mask_.size = metadata_.ar_len * metadata_.context_len *
-      attention_mask_.getElementSize();
+  attention_mask_.size = attention_mask->nbytes();
   switch (metadata_.cache_mode) {
     case CacheMode::StaticCahce:
       window_attention_mask_.size = 0;
@@ -51,8 +51,7 @@ PromptProcessor::PromptProcessor(
       Result<TensorInfo> window_attention_mask =
           method_meta->input_tensor_meta(2);
       window_attention_mask_.dtype = window_attention_mask->scalar_type();
-      window_attention_mask_.size = metadata_.ar_len * metadata_.context_len *
-          window_attention_mask_.getElementSize();
+      window_attention_mask_.size = window_attention_mask->nbytes();
       break;
     }
     default:
@@ -61,8 +60,7 @@ PromptProcessor::PromptProcessor(
   }
 
   logits_.dtype = logits->scalar_type();
-  logits_.size =
-      metadata_.ar_len * metadata_.vocab_size * logits_.getElementSize();
+  logits_.size = logits->nbytes();
 };
 
 void PromptProcessor::init_io(
@@ -87,6 +85,7 @@ void PromptProcessor::init_io(
 
   // [I]: attention_mask
   Result<TensorInfo> attention_mask = method_meta->input_tensor_meta(idx++);
+  attention_mask_.size = attention_mask->nbytes();
   attention_mask_.data = buffer_manager->allocate(attention_mask_.size);
   attention_mask_.tensor = std::make_unique<TensorImpl>(
       attention_mask->scalar_type(),
@@ -103,6 +102,11 @@ void PromptProcessor::init_io(
   if (metadata_.cache_mode == CacheMode::HybridCache) {
     Result<TensorInfo> window_attention_mask =
         method_meta->input_tensor_meta(idx++);
+    window_attention_mask_.size = window_attention_mask->nbytes();
+    const auto window_mask_sizes = window_attention_mask->sizes();
+    window_context_len_swa_ = window_mask_sizes[window_mask_sizes.size() - 1];
+    true_swa_enabled_swa_ =
+        kv_manager_->uses_swa_mask(window_context_len_swa_);
     window_attention_mask_.data =
         buffer_manager->allocate(window_attention_mask_.size);
     window_attention_mask_.tensor = std::make_unique<TensorImpl>(
@@ -163,8 +167,26 @@ void PromptProcessor::init_io(
     }
   }
 
+  if (has_last_token_index_input(method_meta.get())) {
+    auto index_meta =
+        method_meta->input_tensor_meta(method_meta->num_inputs() - 1);
+    last_token_index_.size = index_meta->nbytes();
+    last_token_index_.data = reinterpret_cast<int32_t*>(
+        buffer_manager->allocate(last_token_index_.size));
+    last_token_index_.tensor = std::make_unique<TensorImpl>(
+        index_meta->scalar_type(),
+        index_meta->sizes().size(),
+        const_cast<TensorImpl::SizesType*>(index_meta->sizes().data()),
+        last_token_index_.data,
+        const_cast<TensorImpl::DimOrderType*>(index_meta->dim_order().data()));
+    input_tensors_.emplace_back(last_token_index_.tensor.get());
+    buffer_manager->add_memory_info(
+        last_token_index_.data, last_token_index_.size, index_meta.get());
+  }
+
   // [O]: logits
   Result<TensorInfo> logits = method_meta->output_tensor_meta(0);
+  logits_.size = logits->nbytes();
   logits_.data = buffer_manager->allocate(logits_.size);
   logits_.tensor = std::make_unique<TensorImpl>(
       logits->scalar_type(),
@@ -213,33 +235,53 @@ void PromptProcessor::prepare_io(
     const std::vector<uint64_t>& prompt_tokens,
     int64_t prompt_pos,
     int64_t start_pos) {
+  kv_manager_->prepare_attention_lengths(
+      attention_mask_.data,
+      std::min<int64_t>(metadata_.ar_len, prompt_tokens.size() - prompt_pos),
+      start_pos);
+  if (last_token_index_.size > 0) {
+    *last_token_index_.data =
+        std::min<int64_t>(metadata_.ar_len, prompt_tokens.size() - prompt_pos) -
+        1;
+  }
   for (int i = 0; i < metadata_.ar_len; i++) {
     if (!is_bert()) {
-      // Prepare pos data
-      input_pos_.data[i] = start_pos + i;
+      // Mapped tails can extend past the RoPE table in a continued turn.
+      input_pos_.data[i] = metadata_.mapped_attention
+          ? std::min<int64_t>(start_pos + i, metadata_.context_len - 1)
+          : start_pos + i;
     }
 
     // Prepare input token data
-    if (prompt_pos + i < prompt_tokens.size()) {
-      // Support CPU 4-bit embedding, which requires int64 input.
-      // However, for QNN embedding, only int32 input is needed.
-      // Therefore, we need to cast to the correct type to write the data.
-      if (metadata_.use_int64_token) {
-        input_toks_.data[i] = prompt_tokens[prompt_pos + i];
-      } else {
-        int32_t* input_toks_ptr = reinterpret_cast<int32_t*>(input_toks_.data);
-        input_toks_ptr[i] = static_cast<int32_t>(prompt_tokens[prompt_pos + i]);
-      }
+    const uint64_t token = prompt_pos + i < prompt_tokens.size()
+        ? prompt_tokens[prompt_pos + i]
+        : 0;
+    // Support CPU 4-bit embedding, which requires int64 input.
+    // However, for QNN embedding, only int32 input is needed.
+    // Therefore, we need to cast to the correct type to write the data.
+    if (metadata_.use_int64_token) {
+      input_toks_.data[i] = token;
+    } else {
+      int32_t* input_toks_ptr = reinterpret_cast<int32_t*>(input_toks_.data);
+      input_toks_ptr[i] = static_cast<int32_t>(token);
     }
   }
 }
 
-Result<uint64_t> PromptProcessor::prefill(
-    std::vector<uint64_t> prompt_tokens,
+Result<PromptProcessor::PrefillResult> PromptProcessor::prefill(
+    const std::vector<uint64_t>& prompt_tokens,
     int64_t start_pos,
     bool dump_logits,
-    AttentionSinkRopeRunner* attention_sink_rope_runner) {
+    AttentionSinkRopeRunner* attention_sink_rope_runner,
+    bool first_token_already_recorded) {
   ET_CHECK_MSG(!prompt_tokens.empty(), "Prompt cannot be null");
+  ET_CHECK_OR_RETURN_ERROR(
+      !dump_logits || logits_.tensor->sizes()[1] == metadata_.ar_len,
+      NotSupported,
+      "All-token logits require a full-logit method; use KV mode for evaluation");
+  if (dump_logits) {
+    prompt_all_logits_.clear();
+  }
 
   int64_t shifted_pos = start_pos;
   bool enable_attention_sink = attention_sink_rope_runner != nullptr;
@@ -254,13 +296,10 @@ Result<uint64_t> PromptProcessor::prefill(
     ET_CHECK_MSG(
         !c10::add_overflows(
             start_pos, static_cast<int64_t>(num_prompt_tokens), &end_pos) &&
-            end_pos <= static_cast<int64_t>(metadata_.context_len) -
-                    static_cast<int64_t>(metadata_.ar_len),
+            end_pos <= prefill_capacity(),
         "The sequence length exceeds the maximum limit that the prompt processor can handle.");
   }
 
-  // store the token
-  int64_t cur_token;
   int64_t prompt_pos = 0;
   int32_t n_update = metadata_.ar_len;
   int num_iters = 1 + ((num_prompt_tokens - 1) / metadata_.ar_len);
@@ -283,8 +322,13 @@ Result<uint64_t> PromptProcessor::prefill(
         shifted_pos - attention_sink_rope_runner->get_position_shift();
   }
 
+
   // Rearrange KV cache first
-  kv_manager_->rearrange_cache(metadata_.ar_len);
+  if (true_swa_enabled_swa_) {
+    kv_manager_->rearrange_cache_swa(metadata_.ar_len);
+  } else {
+    kv_manager_->rearrange_cache(metadata_.ar_len);
+  }
   std::vector<int32_t> attention_map(metadata_.ar_len);
   std::iota(attention_map.begin(), attention_map.end(), -1);
   // Initialize attention mask with current position
@@ -292,12 +336,22 @@ Result<uint64_t> PromptProcessor::prefill(
       attention_mask_.data, attention_map, metadata_.ar_len, shifted_pos);
   // Initialize window attention mask with current position
   if (metadata_.cache_mode == CacheMode::HybridCache) {
-    kv_manager_->init_attention_mask(
-        window_attention_mask_.data,
-        attention_map,
-        metadata_.ar_len,
-        shifted_pos,
-        metadata_.sliding_window);
+    if (true_swa_enabled_swa_) {
+      kv_manager_->init_attention_mask_swa(
+          window_attention_mask_.data,
+          attention_map,
+          metadata_.ar_len,
+          shifted_pos,
+          window_context_len_swa_,
+          metadata_.sliding_window);
+    } else {
+      kv_manager_->init_attention_mask(
+          window_attention_mask_.data,
+          attention_map,
+          metadata_.ar_len,
+          shifted_pos,
+          metadata_.sliding_window);
+    }
   }
 
   // Initialize the output of the module
@@ -307,14 +361,31 @@ Result<uint64_t> PromptProcessor::prefill(
       "Failed to set output tensor for module %s",
       method_name_.c_str());
 
+  const std::string cache_method = DecoderRunner::kPrefillCacheMethod;
+  const bool use_cache = !dump_logits && num_iters > 1 &&
+      decoder_runner_->is_method_loaded({cache_method});
+  if (use_cache) {
+    std::vector<executorch::aten::Tensor> cache_outputs(
+        output_tensors_.begin() + 1, output_tensors_.end());
+    ET_CHECK_OK_OR_RETURN_ERROR(
+        decoder_runner_->set_outputs(cache_method, cache_outputs));
+  }
+  ET_LOG(Info, "Cache-only prefill blocks=%d", use_cache ? num_iters - 1 : 0);
+  const bool inplace_cache = kv_manager_->has_inplace_cache_updates();
   for (int i = 0; i < num_iters; ++i) {
+    if (decoder_runner_->is_stop_requested()) {
+      return PrefillResult{prompt_pos, std::nullopt};
+    }
+    bool evicted = false;
     // The current position plus the future generated cache exceeds the cache
     // size, which means we need to remove eviction_batch_size key-value cache
     // entries to make room for new tokens.
     if (enable_attention_sink &&
         shifted_pos + metadata_.ar_len >
             metadata_.context_len - metadata_.ar_len) {
-      attention_sink_rope_runner->evict_token(method_name_, cache_inputs_);
+      ET_CHECK_OK_OR_RETURN_ERROR(
+          attention_sink_rope_runner->evict_token(method_name_, cache_inputs_));
+      evicted = true;
       shifted_pos =
           shifted_pos - attention_sink_rope_runner->get_eviction_batch_size();
       // Initialize attention mask with current position
@@ -322,12 +393,22 @@ Result<uint64_t> PromptProcessor::prefill(
           attention_mask_.data, attention_map, metadata_.ar_len, shifted_pos);
       // Initialize window attention mask with current position
       if (metadata_.cache_mode == CacheMode::HybridCache) {
-        kv_manager_->init_attention_mask(
-            window_attention_mask_.data,
-            attention_map,
-            metadata_.ar_len,
-            shifted_pos,
-            metadata_.sliding_window);
+        if (true_swa_enabled_swa_) {
+          kv_manager_->init_attention_mask_swa(
+              window_attention_mask_.data,
+              attention_map,
+              metadata_.ar_len,
+              shifted_pos,
+              window_context_len_swa_,
+              metadata_.sliding_window);
+        } else {
+          kv_manager_->init_attention_mask(
+              window_attention_mask_.data,
+              attention_map,
+              metadata_.ar_len,
+              shifted_pos,
+              metadata_.sliding_window);
+        }
       }
     }
 
@@ -335,7 +416,14 @@ Result<uint64_t> PromptProcessor::prefill(
     prepare_io(prompt_tokens, prompt_pos, shifted_pos);
 
     // Run inference
-    decoder_runner_->step(method_name_, inputs_);
+    const auto& method =
+        use_cache && i + 1 < num_iters ? cache_method : method_name_;
+    ET_CHECK_OK_OR_RETURN_ERROR(decoder_runner_->execute(method, inputs_));
+    // In-place recurrent state and sink eviction cannot discard a completed
+    // step. Finish its commit before observing cancellation in those cases.
+    if (!inplace_cache && !evicted && decoder_runner_->is_stop_requested()) {
+      return PrefillResult{prompt_pos, std::nullopt};
+    }
     if (dump_logits) {
       prompt_all_logits_.insert(
           prompt_all_logits_.end(),
@@ -349,27 +437,47 @@ Result<uint64_t> PromptProcessor::prefill(
       n_update = 1 + ((num_prompt_tokens - 1) % metadata_.ar_len);
     }
     // Update KV Cache with the output results
-    kv_manager_->update_cache(metadata_.ar_len, shifted_pos, n_update, {});
+    kv_manager_->update_cache(
+        metadata_.ar_len, shifted_pos, n_update, {}, method == cache_method);
 
     // Update attention mask with current position
     kv_manager_->update_attention_mask(
         attention_mask_.data, metadata_.ar_len, shifted_pos, n_update);
     if (metadata_.cache_mode == CacheMode::HybridCache) {
-      kv_manager_->update_attention_mask(
-          window_attention_mask_.data,
-          metadata_.ar_len,
-          shifted_pos,
-          n_update,
-          metadata_.sliding_window);
+      if (true_swa_enabled_swa_) {
+        kv_manager_->update_attention_mask_swa(
+            window_attention_mask_.data,
+            attention_map,
+            metadata_.ar_len,
+            shifted_pos,
+            n_update,
+            window_context_len_swa_,
+            metadata_.sliding_window);
+      } else {
+        kv_manager_->update_attention_mask(
+            window_attention_mask_.data,
+            metadata_.ar_len,
+            shifted_pos,
+            n_update,
+            metadata_.sliding_window);
+      }
     }
-    prompt_pos += metadata_.ar_len;
-    shifted_pos += metadata_.ar_len;
+    const int32_t penalty_begin =
+        first_token_already_recorded && prompt_pos == 0 ? 1 : 0;
+    for (int32_t t = penalty_begin; t < n_update; ++t) {
+      decoder_runner_->record_token(prompt_tokens[prompt_pos + t]);
+    }
+    prompt_pos += n_update;
+    shifted_pos += n_update;
   }
 
-  cur_token = decoder_runner_->logits_to_token(
+  if (decoder_runner_->is_stop_requested()) {
+    return PrefillResult{prompt_pos, std::nullopt};
+  }
+  auto cur_token = decoder_runner_->logits_to_token(
       output_tensors_[0],
       (num_prompt_tokens + metadata_.ar_len - 1) % metadata_.ar_len);
-  return cur_token;
+  return PrefillResult{prompt_pos, static_cast<uint64_t>(cur_token)};
 }
 
 } // namespace example

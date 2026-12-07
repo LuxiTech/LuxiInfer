@@ -430,9 +430,13 @@ class SimpleADB:
                     self.extra_cmds += f" --{name}_path {name}.txt"
 
         # custom files
-        if files is not None:
-            for file_name in files:
-                self._adb(["push", file_name, self.workspace])
+        if files:
+            self.push_files(files)
+
+    def push_files(self, files):
+        """Upload request-specific files even when the model is pre-deployed."""
+        for file_name in files:
+            self._adb(["push", file_name, self.workspace])
 
     def execute(
         self,
@@ -825,7 +829,7 @@ def setup_common_args_and_variables(parser=None):
 
     parser.add_argument(
         "--skip_push",
-        help="If specified, skip pushing files to device.",
+        help="Reuse the files deployed on device. LLM evaluation still uploads request inputs.",
         action="store_true",
         default=False,
     )

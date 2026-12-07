@@ -22,10 +22,17 @@ from executorch.backends.qualcomm.utils.check_qnn_version import (
     is_qnn_sdk_version_less_than,
 )
 from executorch.backends.qualcomm.utils.qnn_sdk_setup import setup_qnn_sdk
+from executorch.examples.qualcomm.custom_op.attention_support.package import (
+    use_dense_online_attention,
+)
 from executorch.examples.qualcomm.oss_scripts.llama import LLMModelConfig
 from executorch.examples.qualcomm.oss_scripts.llama.decoder_constants import (
     AUDIO_ENCODER,
     VISION_ENCODER,
+)
+from executorch.examples.qualcomm.oss_scripts.llama.gdn import (
+    is_qwen35_model,
+    QWEN35_PREFILL_AR_LEN,
 )
 from executorch.examples.qualcomm.oss_scripts.llama.model.static_llama import ModelArgs
 from executorch.examples.qualcomm.oss_scripts.llama.static_llm_quant_recipe import (
@@ -41,7 +48,7 @@ class Mode(Enum):
     PREFILL = 1
     # AR-1 graph compiled and deployed for runtime.
     DECODE = 2
-    # Full AR sequence mode; used for quantization, never deployed.
+    # Observer calibration graph; never deployed.
     # After convert_pt2e, its scale/zp are propagated to DECODE and PREFILL via _encoding_override.
     CALIBRATE = 3
 
@@ -89,6 +96,7 @@ def process_model_args(
         config: LLMModelConfig object to be used.
         mode: Mode of operation (PREFILL, DECODE, or CALIBRATE).
     """
+    qwen35 = is_qwen35_model(control_args.decoder_model)
     if mode == Mode.DECODE:
         ar_len = (
             # To get better performance, we round up to the nearest power of 2.
@@ -101,13 +109,18 @@ def process_model_args(
     elif mode == Mode.PREFILL:
         ar_len = control_args.prefill_ar_len
     elif mode == Mode.CALIBRATE:
-        ar_len = control_args.max_context_len
+        ar_len = QWEN35_PREFILL_AR_LEN if qwen35 else control_args.max_context_len
+        if use_dense_online_attention(control_args) and not control_args.qat:
+            # Bound score/logits memory while retaining full cache and RoPE geometry.
+            ar_len = min(ar_len, 1024)
     else:
         raise ValueError(f"Unsupported mode: {mode}")
 
     # TODO: support batch inputs for runtime mode if necessary
     model_args.max_batch_size = control_args.batch_size if mode == Mode.CALIBRATE else 1
-    model_args.max_seq_len = control_args.max_seq_len
+    model_args.max_seq_len = (
+        control_args.max_context_len if qwen35 else control_args.max_seq_len
+    )
     model_args.max_context_len = control_args.max_context_len
     model_args.use_kv_cache = (
         control_args.max_context_len != ar_len or mode == Mode.CALIBRATE
@@ -144,10 +157,14 @@ def get_model_specific_kwargs(control_args: argparse.Namespace, config: LLMModel
     # in the input sequence. This token is used to mark positions where modality embeddings
     # should be inserted during inference.
     if hasattr(config, AUDIO_ENCODER):
-        hf_config = AutoConfig.from_pretrained(config.repo_id)
+        hf_config = AutoConfig.from_pretrained(
+            getattr(control_args, "source_safetensors", None) or config.repo_id
+        )
         kwargs["audio_token_id"] = hf_config.audio_token_index
     if hasattr(config, VISION_ENCODER):
-        hf_config = AutoConfig.from_pretrained(config.repo_id)
+        hf_config = AutoConfig.from_pretrained(
+            getattr(control_args, "source_safetensors", None) or config.repo_id
+        )
         kwargs["image_token_id"] = hf_config.image_token_id
     return kwargs
 

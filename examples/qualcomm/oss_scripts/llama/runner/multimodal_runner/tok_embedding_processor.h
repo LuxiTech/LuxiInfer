@@ -13,6 +13,7 @@
 #include <executorch/examples/qualcomm/oss_scripts/llama/runner/utils.h>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace example {
 /**
@@ -44,22 +45,35 @@ class TokenEmbeddingProcessor {
       IMemAlloc* buffer_manager,
       executorch::runtime::Result<executorch::runtime::MethodMeta> method_meta);
 
+  float* block_buffer() const {
+    return embeddings_.data;
+  }
+
+  bool supports_direct_block() const {
+    return metadata_.use_int64_token;
+  }
+  executorch::runtime::Error write_block(
+      const std::vector<uint64_t>& tokens,
+      int64_t offset,
+      float* destination,
+      size_t destination_bytes);
   void update_prompt_embedding(int32_t num_prompt_tokens, int64_t prompt_pos);
 
   /**
    * Process prompt tokens to generate embeddings.
    * @param prompt_tokens The text prompt tokens. Encoded by tokenizer.
-   * @param ar_len AR length for chunking.
-   * @return The embedding tensor result.
+   * @return The status of the embedding execution.
    */
-  void prefill(const std::vector<uint64_t>& prompt_tokens);
+  executorch::runtime::Error prefill(
+      const std::vector<uint64_t>& prompt_tokens);
 
   /**
    * @brief Get total I/O size in bytes.
    * @return Total I/O size in bytes.
    */
   inline const size_t total_embedding_processor_io_size_in_bytes() const {
-    return input_toks_.size + embeddings_.size;
+    return align_shared_buffer_allocation_size(input_toks_.size) +
+        align_shared_buffer_allocation_size(embeddings_.size);
   }
 
   inline const TensorStruct<float>& get_prompt_embeddings() const {
@@ -86,8 +100,7 @@ class TokenEmbeddingProcessor {
   TensorStruct<float> embeddings_;
   TensorStruct<float> prompt_embeddings_;
   std::vector<float> prompt_embeddings_buffer_;
-  std::array<executorch::aten::TensorImpl::SizesType, 3>
-      prompt_embeddings_sizes_{};
+  std::vector<executorch::aten::TensorImpl::SizesType> prompt_embeddings_sizes_;
 
   std::vector<executorch::runtime::EValue> inputs_;
   std::vector<executorch::aten::Tensor> input_tensors_;

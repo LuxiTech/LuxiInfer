@@ -42,6 +42,14 @@ HtpContextCustomConfig::CreateContextCustomConfig() {
     ret.push_back(static_cast<QnnContext_CustomConfig_t>(p_custom_config));
   }
 
+  if (context_->GetCacheState() == QnnBackendCache::DESERIALIZE) {
+    p_custom_config = AllocContextCustomConfig();
+    p_custom_config->option =
+        QNN_HTP_CONTEXT_CONFIG_OPTION_FILE_READ_MEMORY_BUDGET;
+    p_custom_config->fileReadMemoryBudgetInMb = 64;
+    ret.push_back(static_cast<QnnContext_CustomConfig_t>(p_custom_config));
+  }
+
   return ret;
 }
 

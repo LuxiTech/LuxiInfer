@@ -1,0 +1,287 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  This file is part of LuxiInfer.
+  Copyright (c) 2026 深圳陆兮科技有限公司 (LuxiTech Co., Ltd.)
+  SPDX-License-Identifier: LicenseRef-LuxiTech-NC
+
+  See LICENSES/LicenseRef-LuxiTech-NC.txt for the full terms.
+  Commercial use requires a separate written license: https://www.luxitech.cn/
+-->
+
+<OpDefCollection PackageName="DeltaNetOpPackage" Domain="aisw" Version="1.0">
+    <OpDefList>
+        <OpDef>
+            <Name>Chunk</Name>
+            <Description><Content>Fused AR128 FP16 GDN preparation, triangular correction, readout and state update; HTP v81, K=V=128.</Content></Description>
+            <Input>
+                <Name>query</Name><Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_FLOAT_16</Datatype>
+                <Shape><Rank>4D</Rank><Text>[B,H,128,128]</Text></Shape>
+            </Input>
+            <Input>
+                <Name>key</Name><Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_FLOAT_16</Datatype>
+                <Shape><Rank>4D</Rank><Text>[B,H,128,128]</Text></Shape>
+            </Input>
+            <Input>
+                <Name>value</Name><Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_FLOAT_16</Datatype>
+                <Shape><Rank>4D</Rank><Text>[B,H,128,128]</Text></Shape>
+            </Input>
+            <Input>
+                <Name>decay</Name><Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_FLOAT_16</Datatype>
+                <Shape><Rank>4D</Rank><Text>[B,H,1,128]</Text></Shape>
+            </Input>
+            <Input>
+                <Name>beta</Name><Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_FLOAT_16</Datatype>
+                <Shape><Rank>4D</Rank><Text>[B,H,1,128]</Text></Shape>
+            </Input>
+            <Input>
+                <Name>state</Name><Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_FLOAT_16</Datatype>
+                <Shape><Rank>4D</Rank><Text>[B,H,128,128]</Text></Shape>
+            </Input>
+            <Input>
+                <Name>key_transposed</Name><Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_FLOAT_16</Datatype>
+                <Shape><Rank>4D</Rank><Text>[B,H,128,128]</Text></Shape>
+            </Input>
+            <Output>
+                <Name>output</Name><Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_FLOAT_16</Datatype>
+                <Shape><Rank>4D</Rank><Text>[B,H,128,128]</Text></Shape>
+            </Output>
+            <Output>
+                <Name>new_state</Name><Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_FLOAT_16</Datatype>
+                <Shape><Rank>4D</Rank><Text>[B,H,128,128]</Text></Shape>
+            </Output>
+            <SupportedBackend>HTP</SupportedBackend>
+        </OpDef>
+        <OpDef>
+            <Name>DeltaNetCoreGatedVtcm</Name>
+            <Description><Content>U16 AR1 DeltaNet recurrence with SDK-generated decay lookup.</Content></Description>
+            <Input>
+                <Name>query</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape><Rank>4D</Rank><Text>[B,1,H,K]</Text></Shape>
+            </Input>
+            <Input>
+                <Name>key</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape><Rank>4D</Rank><Text>[B,1,H,K]</Text></Shape>
+            </Input>
+            <Input>
+                <Name>value</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape><Rank>4D</Rank><Text>[B,1,H,V]</Text></Shape>
+            </Input>
+            <Input>
+                <Name>activation</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape><Rank>3D</Rank><Text>[B,1,H]</Text></Shape>
+            </Input>
+            <Input>
+                <Name>beta</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape><Rank>3D</Rank><Text>[B,1,H]</Text></Shape>
+            </Input>
+            <Input>
+                <Name>state</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape><Rank>4D</Rank><Text>[B,H,K,V]</Text></Shape>
+            </Input>
+            <Input>
+                <Name>table</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_INT_32</Datatype>
+                <Shape><Rank>4D</Rank><Text>[1,rows,1,128] for block-compressed U16 codes, or [1,H,256,128] for raw U16 codes</Text></Shape>
+            </Input>
+            <Input>
+                <Name>grids</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_FLOAT_32</Datatype>
+                <Shape><Rank>4D</Rank><Text>[1,1,1,4]</Text></Shape>
+            </Input>
+            <Output>
+                <Name>output</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape><Rank>4D</Rank><Text>[B,1,H,V]</Text></Shape>
+            </Output>
+            <Output>
+                <Name>new_state</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape><Rank>4D</Rank><Text>[B,H,K,V]</Text></Shape>
+            </Output>
+            <SupportedBackend>HTP</SupportedBackend>
+        </OpDef>
+        <OpDef>
+            <Name>DeltaNetCore</Name>
+            <Description>
+                <Content>Gated DeltaNet recurrence with normalized/scaled query, normalized key, and precomputed decay.</Content>
+            </Description>
+            <Input>
+                <Name>query</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape>
+                    <Rank>4D</Rank>
+                    <Text>[batch, sequence, heads, key_dim]</Text>
+                </Shape>
+            </Input>
+            <Input>
+                <Name>key</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape>
+                    <Rank>4D</Rank>
+                    <Text>[batch, sequence, heads, key_dim]</Text>
+                </Shape>
+            </Input>
+            <Input>
+                <Name>value</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape>
+                    <Rank>4D</Rank>
+                    <Text>[batch, sequence, heads, value_dim]</Text>
+                </Shape>
+            </Input>
+            <Input>
+                <Name>decay</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape>
+                    <Rank>3D</Rank>
+                    <Text>[batch, sequence, heads]</Text>
+                </Shape>
+            </Input>
+            <Input>
+                <Name>beta</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape>
+                    <Rank>3D</Rank>
+                    <Text>[batch, sequence, heads]</Text>
+                </Shape>
+            </Input>
+            <Input>
+                <Name>recurrent_state</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape>
+                    <Rank>4D</Rank>
+                    <Text>[batch, heads, key_dim, value_dim]</Text>
+                </Shape>
+            </Input>
+            <Output>
+                <Name>core_attn_out</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape>
+                    <Rank>4D</Rank>
+                    <Text>[batch, sequence, heads, value_dim]</Text>
+                </Shape>
+            </Output>
+            <Output>
+                <Name>new_recurrent_state</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape>
+                    <Rank>4D</Rank>
+                    <Text>[batch, heads, key_dim, value_dim]</Text>
+                </Shape>
+            </Output>
+            <SupportedBackend>HTP</SupportedBackend>
+        </OpDef>
+        <OpDef>
+            <Name>DeltaNetCoreVtcm</Name>
+            <Description>
+                <Content>Gated DeltaNet recurrence with the output recurrent state resident in VTCM.</Content>
+            </Description>
+            <Input>
+                <Name>query</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape>
+                    <Rank>4D</Rank>
+                    <Text>[batch, sequence, heads, key_dim]</Text>
+                </Shape>
+            </Input>
+            <Input>
+                <Name>key</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape>
+                    <Rank>4D</Rank>
+                    <Text>[batch, sequence, heads, key_dim]</Text>
+                </Shape>
+            </Input>
+            <Input>
+                <Name>value</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape>
+                    <Rank>4D</Rank>
+                    <Text>[batch, sequence, heads, value_dim]</Text>
+                </Shape>
+            </Input>
+            <Input>
+                <Name>decay</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape>
+                    <Rank>3D</Rank>
+                    <Text>[batch, sequence, heads]</Text>
+                </Shape>
+            </Input>
+            <Input>
+                <Name>beta</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape>
+                    <Rank>3D</Rank>
+                    <Text>[batch, sequence, heads]</Text>
+                </Shape>
+            </Input>
+            <Input>
+                <Name>recurrent_state</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape>
+                    <Rank>4D</Rank>
+                    <Text>[batch, heads, key_dim, value_dim]</Text>
+                </Shape>
+            </Input>
+            <Output>
+                <Name>core_attn_out</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape>
+                    <Rank>4D</Rank>
+                    <Text>[batch, sequence, heads, value_dim]</Text>
+                </Shape>
+            </Output>
+            <Output>
+                <Name>new_recurrent_state</Name>
+                <Mandatory>true</Mandatory>
+                <Datatype>QNN_DATATYPE_UFIXED_POINT_16</Datatype>
+                <Shape>
+                    <Rank>4D</Rank>
+                    <Text>[batch, heads, key_dim, value_dim]</Text>
+                </Shape>
+            </Output>
+            <SupportedBackend>HTP</SupportedBackend>
+        </OpDef>
+    </OpDefList>
+</OpDefCollection>

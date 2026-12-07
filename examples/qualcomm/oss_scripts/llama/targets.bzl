@@ -10,15 +10,25 @@ load("@fbcode_macros//build_defs:python_binary.bzl", "python_binary")
 def define_common_targets(is_fbcode = False):
     if not is_fbcode:
         runtime.cxx_library(
+            name = "qwen_prompt_tokenizer",
+            srcs = ["runner/qwen_tokenizer.cpp"],
+            exported_headers = ["runner/qwen_tokenizer.h"],
+            deps = [
+                "//executorch/examples/qualcomm:unicode_nfc",
+                "//pytorch/tokenizers:regex_lookahead",
+            ],
+            exported_deps = ["//pytorch/tokenizers:hf_tokenizer"],
+        )
+
+        runtime.cxx_library(
             name = "runner_lib",
             srcs = glob(
                 [
                     "runner/*.cpp",
                 ],
+                exclude = ["runner/qwen_tokenizer.cpp"],
             ),
-            exported_headers = glob([
-                "runner/*.h",
-            ]),
+            exported_headers = glob(["runner/*.h"], exclude = ["runner/qwen_tokenizer.h"]),
             compiler_flags = [
                 "-Wno-global-constructors",
                 "-Wunused-command-line-argument",
@@ -26,6 +36,7 @@ def define_common_targets(is_fbcode = False):
             deps = [
                 "//executorch/extension/llm/runner:stats",
                 "//executorch/extension/tensor:tensor",
+                "//executorch/extension/threadpool:threadpool",
                 "//executorch/kernels/quantized:generated_lib",
                 qnn_third_party_dep("api"),
             ],
@@ -82,6 +93,8 @@ def define_common_targets(is_fbcode = False):
             ],
             deps = [
                 "//caffe2:torch",
+                "//executorch/backends/qualcomm/quantizer:quantizer",
+                "//executorch/examples/models/llama:source_transformation",
                 "//executorch/examples/models/llama:transformer_modules",
                 "fbsource//third-party/pypi/transformers:transformers",
             ],
@@ -277,7 +290,7 @@ def define_common_targets(is_fbcode = False):
 
         runtime.python_library(
             name = "llama_lib",
-            srcs = ["__init__.py", "llama.py"],
+            srcs = ["__init__.py", "export_memory.py", "llama.py"],
             deps = [
                 ":dataset",
                 ":decoder_constants",

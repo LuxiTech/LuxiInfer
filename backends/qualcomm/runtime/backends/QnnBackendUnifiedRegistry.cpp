@@ -88,7 +88,8 @@ Error QnnBackendUnifiedRegistry::GetOrCreateBackendBundle(
       QNN_EXECUTORCH_LOG_INFO(
           "Use cached backend bundle for current backend: %s",
           EnumNameQnnExecuTorchBackendType(backend_type));
-      return Error::Ok;
+      return bundle->qnn_backend_ptr->RegisterOpPackages(
+          options->op_package_options());
     }
   }
 
@@ -177,6 +178,17 @@ Error QnnBackendUnifiedRegistry::GetOrCreateBackendBundle(
   return Error::Ok;
 }
 
+bool QnnBackendUnifiedRegistry::HasHtpOpPackageAbi(
+    const char* provider, const char* abi) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto it =
+      qnn_backend_bundles_map_.find(QnnExecuTorchBackendType::kHtpBackend);
+  if (it == qnn_backend_bundles_map_.end())
+    return false;
+  const auto bundle = it->second.lock();
+  return bundle && bundle->qnn_backend_ptr->HasHtpOpPackageAbi(provider, abi);
+}
+
 void QnnBackendUnifiedRegistry::CleanupExpired() {
   std::lock_guard<std::mutex> lock(mutex_);
 
@@ -193,3 +205,10 @@ void QnnBackendUnifiedRegistry::CleanupExpired() {
 } // namespace qnn
 } // namespace backends
 } // namespace executorch
+
+extern "C" bool QnnExecuTorchHasHtpOpPackageAbi(
+    const char* provider, const char* abi) {
+  using executorch::backends::qnn::QnnBackendUnifiedRegistry;
+  return provider && abi &&
+      QnnBackendUnifiedRegistry::GetInstance().HasHtpOpPackageAbi(provider, abi);
+}

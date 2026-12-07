@@ -6,6 +6,8 @@
 
 
 import logging
+import math
+import operator
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
@@ -160,8 +162,11 @@ class ConvertMhaToSha(ExportPass):
             new_dict = {}
             for original_key in node.meta[QCOM_REQUANTIZE]:
                 for new_key in user_node_list:
-                    # new_keys are the name of the split nodes whose naming pattern follows: <original_key>_h_xxx
-                    if original_key in new_key:
+                    if (
+                        new_key == original_key
+                        or new_key.startswith(f"{original_key}_h_")
+                        or new_key == f"{original_key}_sha_concat"
+                    ):
                         new_dict.update(
                             {new_key: node.meta[QCOM_REQUANTIZE][original_key]}
                         )
@@ -275,6 +280,57 @@ class ConvertMhaToSha(ExportPass):
             new_nodes = _split_call(node, sha, new_args, out_shape)
             return new_nodes
 
+        def _visit_getitem(node, sha):
+            source = node.args[0]
+            index = node.args[1] if len(node.args) > 1 else None
+            split_targets = {
+                exir_ops.edge.aten.chunk.default,
+                exir_ops.edge.aten.split_with_sizes.default,
+                exir_ops.edge.aten.split_with_sizes_copy.default,
+            }
+            if (
+                not isinstance(index, int)
+                or not _is_call(source)
+                or source.target not in split_targets
+            ):
+                return _visit_default(node, sha)
+
+            split_input = source.args[0]
+            in_shape = _shape(split_input)
+            out_shape = _shape(node)
+            split_dim = source.args[2] if len(source.args) > 2 else 0
+            split_dim = split_dim + len(in_shape) if split_dim < 0 else split_dim
+
+            if source.target == exir_ops.edge.aten.chunk.default:
+                chunks = int(source.args[1])
+                chunk_size = math.ceil(in_shape[split_dim] / chunks)
+                start = index * chunk_size
+                end = min(start + chunk_size, in_shape[split_dim])
+            else:
+                split_sizes = source.args[1]
+                start = sum(int(size) for size in split_sizes[:index])
+                end = start + int(split_sizes[index])
+
+            if out_shape[sha.axis] != 1:
+                assert (
+                    out_shape[sha.axis] % sha.heads == 0
+                ), f"mismatching num_heads, {out_shape[sha.axis]} % {sha.heads} != 0"
+                out_shape[sha.axis] //= sha.heads
+
+            split_inputs = _visit(split_input, sha)
+            slicers = _get_slicers(sha.heads, sha.axis, out_shape[sha.axis])
+            with graph_module.graph.inserting_after(node):
+                new_nodes = []
+                for head, (arg, slicer) in enumerate(zip(split_inputs, slicers)):
+                    new_node = _create_call(
+                        exir_ops.edge.aten.slice_copy.Tensor,
+                        (arg, split_dim, start, end),
+                        name=f"{node.name}_h_{head}",
+                    )
+                    _copy_meta(new_node, node, slicer)
+                    new_nodes.append(new_node)
+            return new_nodes
+
         def _visit_default(node, sha):
             out_shape = _shape(node)
 
@@ -330,6 +386,19 @@ class ConvertMhaToSha(ExportPass):
                 new_nodes = _no_split(node, sha)
             return new_nodes
 
+        def _visit_hadamard(node, sha):
+            """Keep Hadamard batched and split only its output into SHA heads."""
+            out_shape = _shape(node)
+            assert (
+                out_shape[sha.axis] % sha.heads == 0
+            ), f"mismatching num_heads, {out_shape[sha.axis]} % {sha.heads} != 0"
+            return _split_placeholder(
+                node,
+                axis=sha.axis,
+                size=out_shape[sha.axis] // sha.heads,
+                count=sha.heads,
+            )
+
         def _get_slicers(count, axis, size):
             return [
                 tuple(
@@ -375,7 +444,7 @@ class ConvertMhaToSha(ExportPass):
             dst, src = dst_node.meta, src_node.meta
             if "val" in src:
                 dst["val"] = src["val"].clone()[slicer]
-                if src_tensor_meta := src.get("tensor_meta", None) is not None:
+                if (src_tensor_meta := src.get("tensor_meta", None)) is not None:
                     tensor_meta = dict(zip(src_tensor_meta._fields, [*src_tensor_meta]))
                     tensor_meta["shape"] = dst["val"].shape
                     tensor_meta["stride"] = dst["val"].stride()
@@ -570,12 +639,18 @@ class ConvertMhaToSha(ExportPass):
                 exir_ops.edge.aten.add.Tensor: _visit_binary,
                 exir_ops.edge.aten.mul.Tensor: _visit_binary,
                 exir_ops.edge.aten.eq.Tensor: _no_split,
+                operator.getitem: _visit_getitem,
+                exir_ops.edge.qnn_custom.hadamard_transform.default: _visit_hadamard,
             }
 
             target = node.target if _is_call(node) else node.op
             visited[node] = visitors.get(target, _visit_default)(node, sha)
 
-            if [user for user in node.users.keys() if _is_output(user)]:
+            # Hadamard slices depend on the original batched node; replacing it
+            # with their concat would create a cycle when it is also an output.
+            if target != exir_ops.edge.qnn_custom.hadamard_transform.default and any(
+                _is_output(user) for user in node.users
+            ):
                 _concat_sha_nodes(node, sha)
             return visited[node]
 
@@ -619,7 +694,16 @@ class ConvertMhaToSha(ExportPass):
             for node in graph_module.graph.nodes:
                 self._update_requantize_user(node)
             graph_module.graph.eliminate_dead_code()
-            constant_prop_pass(self.edge_program)  # need to fuse sha weights
+            skip_targets = {
+                node.target
+                for node in graph_module.graph.nodes
+                if _is_call(node)
+                and node.target != exir_ops.edge.aten.slice_copy.Tensor
+            }
+            constant_prop_pass(
+                self.edge_program,
+                custom_skip_targets=skip_targets,
+            )  # need to fuse sha weights
         graph_module.recompile()
         graph_module.graph.lint()
 

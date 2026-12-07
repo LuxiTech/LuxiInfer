@@ -5,6 +5,11 @@ load("@fbsource//xplat/executorch/backends/qualcomm/qnn_version.bzl", "get_qnn_l
 
 def define_common_targets(is_fbcode = False):
     if not is_fbcode:
+        runtime.cxx_library(
+            name = "unicode_nfc",
+            exported_headers = ["oss_scripts/llm_utils/unicode_nfc.h"],
+            visibility = ["//executorch/examples/qualcomm/..."],
+        )
         return
 
     # Any targets that should be shared between fbcode and xplat must be defined in

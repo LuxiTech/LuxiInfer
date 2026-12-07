@@ -1,0 +1,20 @@
+/*
+ * This file is part of LuxiInfer.
+ * Copyright (c) 2026 深圳陆兮科技有限公司 (LuxiTech Co., Ltd.)
+ * SPDX-License-Identifier: LicenseRef-LuxiTech-NC
+ *
+ * See LICENSES/LicenseRef-LuxiTech-NC.txt for the full terms.
+ * Commercial use requires a separate written license: https://www.luxitech.cn/
+ */
+
+#include "AEEStdDef.idl"
+#include "remote.idl"
+interface et_prefill_rpc : remote_handle64 {
+ AEEResult run(in sequence<float> hidden,in sequence<long> ids,in sequence<float> scores,in sequence<float> shared,in sequence<long> descriptor,rout sequence<float> result);
+ AEEResult resources(rout sequence<float> result);
+ AEEResult run_mapped(in sequence<long> descriptors);
+ AEEResult release_io();
+ // Keep the configure method number stable for deployed clients.
+ AEEResult reserved(rout sequence<long> result);
+ AEEResult configure(in long tokens);
+};

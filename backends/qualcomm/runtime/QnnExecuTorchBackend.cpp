@@ -10,6 +10,9 @@
 #include <executorch/backends/qualcomm/qc_compiler_spec_generated.h>
 #include <executorch/backends/qualcomm/runtime/QnnBackendOptions.h>
 #include <executorch/backends/qualcomm/runtime/QnnExecuTorchBackend.h>
+#ifdef __ANDROID__
+#include <executorch/backends/qualcomm/runtime/QnnDevice.h>
+#endif
 #include <executorch/backends/qualcomm/runtime/QnnManager.h>
 #include <executorch/backends/qualcomm/runtime/backends/QnnCustomProtocol.h>
 #include <executorch/runtime/backend/interface.h>
@@ -64,6 +67,24 @@ Result<DelegateHandle*> QnnExecuTorchBackend::init(
     else
       QNN_EXECUTORCH_LOG_WARN("unknown argument: %s", compile_spec.key);
   }
+
+  ET_CHECK_OR_RETURN_ERROR(qnn_executorch_options, InvalidArgument, "Missing QNN compile spec");
+#ifdef __ANDROID__
+  const auto* backend = qnn_executorch_options->backend_options();
+  const auto* soc = qnn_executorch_options->soc_info();
+  if (backend && backend->backend_type() == QnnExecuTorchBackendType::kHtpBackend && soc) {
+    const auto& device = DeviceProbe::detect();
+    const char* target = EnumNameQcomChipset(soc->soc_model());
+    const auto arch = soc->htp_info() ? static_cast<unsigned>(soc->htp_info()->htp_arch()) : 0;
+    if (device.htp_arch) {
+      ET_CHECK_OR_RETURN_ERROR(
+          (!arch || arch == device.htp_arch) &&
+              (soc->soc_model() == QcomChipset::UNKNOWN_SM || std::strcmp(target, device.soc_model) == 0),
+          InvalidArgument, "QNN model targets %s/v%u, device is %s/v%u",
+          target, arch, device.soc_model, device.htp_arch);
+    }
+  }
+#endif
 
   // Create QnnManager
   MemoryAllocator* runtime_allocator = context.get_runtime_allocator();
@@ -279,6 +300,16 @@ executorch::runtime::Error QnnExecuTorchBackend::set_option(
         qnn_runtime_lpai_core_selection_.value = *val;
         qnn_runtime_lpai_core_selection_.is_set = true;
       }
+    } else if (strcmp(option.key, QNN_RUNTIME_OP_PACKAGE_DIRECTORY) == 0) {
+      const auto* val =
+          std::get_if<std::array<char, runtime::kMaxOptionValueLength>>(
+              &option.value);
+      ET_CHECK_OR_RETURN_ERROR(
+          val != nullptr,
+          InvalidArgument,
+          "Op-package directory must be a string");
+      qnn_runtime_op_package_directory_.value = *val;
+      qnn_runtime_op_package_directory_.is_set = true;
     } else if (strcmp(option.key, QNN_RUNTIME_HEAP_PROFILING_PATH) == 0) {
       if (auto* val =
               std::get_if<std::array<char, runtime::kMaxOptionValueLength>>(
@@ -345,6 +376,10 @@ executorch::runtime::Error QnnExecuTorchBackend::get_option(
         strcmp(backend_options[i].key, QNN_RUNTIME_LPAI_CORE_SELECTION) == 0 &&
         qnn_runtime_lpai_core_selection_.is_set) {
       backend_options[i].value = qnn_runtime_lpai_core_selection_.value;
+    } else if (
+        strcmp(backend_options[i].key, QNN_RUNTIME_OP_PACKAGE_DIRECTORY) == 0 &&
+        qnn_runtime_op_package_directory_.is_set) {
+      backend_options[i].value = qnn_runtime_op_package_directory_.value;
     } else if (
         strcmp(backend_options[i].key, QNN_RUNTIME_HEAP_PROFILING_PATH) == 0 &&
         qnn_runtime_heap_profiling_path_.is_set) {

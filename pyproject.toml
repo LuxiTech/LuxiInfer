@@ -26,7 +26,7 @@ readme = "README-wheel.md"
 authors = [
   {name="PyTorch Team", email="packages@pytorch.org"},
 ]
-license = {text = "BSD-3-Clause"}
+license = {file = "NOTICE"}
 
 keywords = ["pytorch", "machine learning"]
 # PyPI package information.
@@ -104,7 +104,7 @@ flatc = "executorch.data.bin:flatc"
 # package, and package_data to restrict the set up non-python files we
 # include. See also setuptools/discovery.py for custom finders.
 [tool.setuptools]
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE", "LICENSES/*.txt", "LICENSES/*.zh-CN.md"]
 
 [tool.setuptools.package-dir]
 # Tell setuptools to follow the symlink: src/executorch/* -> * for all first level

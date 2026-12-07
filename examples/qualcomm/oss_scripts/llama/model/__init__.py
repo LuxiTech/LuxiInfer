@@ -6,7 +6,7 @@
 
 from .apply_rope import ROTARY_EMB_REGISTRY
 from .feed_forward import FeedForward_REGISTRY
-from .layernorm import NORM_REGISTRY
+from .layernorm import NORM_REGISTRY, Qwen35RMSNorm, Qwen35RMSNormGated
 from .static_llama import repeat_kv
 
 
@@ -15,4 +15,6 @@ __all__ = [
     "repeat_kv",
     "ROTARY_EMB_REGISTRY",
     "NORM_REGISTRY",
+    "Qwen35RMSNorm",
+    "Qwen35RMSNormGated",
 ]

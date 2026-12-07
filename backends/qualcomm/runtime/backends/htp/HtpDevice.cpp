@@ -30,6 +30,9 @@ constexpr const int kDcvsEnable = 1;
 constexpr const int kRpcControlLatency = 100;
 // default rpc polling time for high power modes - 9999 us
 constexpr const int kRpcPollingTimeHighPower = 9999;
+// Long graphs sleep first, then wake near completion instead of polling on
+// entry.
+constexpr const int kAdaptivePollingThreshold = 1000;
 // default rpc polling time for low power modes - 0 us
 constexpr const int kRpcPollingTimeLowPower = 0;
 
@@ -276,12 +279,22 @@ std::vector<QnnHtpPerfInfrastructure_PowerConfig_t> SetRpcPollingPowerConfig(
           perf_mode);
       break;
   }
+  if (rpc_polling_time.rpcPollingTimeConfig != 0) {
+    QnnHtpPerfInfrastructure_PowerConfig_t adaptive_polling{};
+    adaptive_polling.option =
+        QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIGOPTION_ADAPTIVE_POLLING_TIME;
+    adaptive_polling.adaptivePollingTimeConfig = kAdaptivePollingThreshold;
+    power_configs.push_back(adaptive_polling);
+  }
   return power_configs;
 }
 
 } // namespace
 
 HtpDevice::~HtpDevice() {
+  if (ddr_perf_mode_enabled_) {
+    SetDdrPerformanceMode(false);
+  }
   if (htp_perf_infra_ != nullptr && powerconfig_client_id_ != 0 &&
       !down_vote_power_configs_ptr_.empty()) {
     htp_perf_infra_->setPowerConfig(
@@ -374,6 +387,26 @@ void HtpDevice::ReleasePerformanceVote() {
   }
 };
 
+void HtpDevice::SetDdrPerformanceMode(bool enabled) {
+  QnnHtpPerfInfrastructure_PowerConfig_t ddr_config{};
+  ddr_config.option =
+      QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIGOPTION_DDR_PERF_MODE;
+  ddr_config.ddrPerfModeConfig = enabled;
+  // QNN 2.51 requires DCVS in this request to build the DSP power payload.
+  const QnnHtpPerfInfrastructure_PowerConfig_t* configs[] = {
+      &perf_power_configs_[0], &ddr_config, nullptr};
+  const auto error =
+      htp_perf_infra_->setPowerConfig(powerconfig_client_id_, configs);
+  if (error == QNN_SUCCESS) {
+    ddr_perf_mode_enabled_ = enabled;
+  } else {
+    QNN_EXECUTORCH_LOG_WARN(
+        "Failed to %s DDR performance mode. Error %d",
+        enabled ? "enable" : "disable",
+        QNN_GET_ERROR_CODE(error));
+  }
+}
+
 Error HtpDevice::AfterCreateDevice() {
   if (IsPerfModeEnabled()) {
     const QnnInterface& qnn_interface = implementation_->GetQnnInterface();
@@ -419,8 +452,23 @@ Error HtpDevice::AfterCreateDevice() {
         htp_options_->performance_mode(), QNN_RUNTIME_HTP_PERFORMANCE_MODE));
     rpc_power_configs_ptr_ = ObtainNullTermPtrVector(rpc_power_configs_);
 
-    htp_perf_infra_->setPowerConfig(
+    error = htp_perf_infra_->setPowerConfig(
         powerconfig_client_id_, rpc_power_configs_ptr_.data());
+    if (error != QNN_SUCCESS) {
+      QNN_EXECUTORCH_LOG_WARN(
+          "Failed to configure RPC polling. Error %d",
+          QNN_GET_ERROR_CODE(error));
+    }
+#if defined(__ANDROID__)
+    if (error == QNN_SUCCESS &&
+        qcom_target_soc_info_->htp_info()->htp_arch() == HtpArch::V81 &&
+        get_option(
+            htp_options_->performance_mode(),
+            QNN_RUNTIME_HTP_PERFORMANCE_MODE) ==
+            QnnExecuTorchHtpPerformanceMode::kHtpBurst) {
+      SetDdrPerformanceMode(true);
+    }
+#endif
   }
 
   return Error::Ok;

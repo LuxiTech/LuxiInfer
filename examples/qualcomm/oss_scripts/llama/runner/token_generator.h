@@ -12,6 +12,7 @@
 #include <executorch/examples/qualcomm/oss_scripts/llama/runner/decoder_runner.h>
 #include <executorch/examples/qualcomm/oss_scripts/llama/runner/imem_alloc.h>
 #include <executorch/examples/qualcomm/oss_scripts/llama/runner/kv_manager.h>
+#include <executorch/examples/qualcomm/oss_scripts/llama/runner/thinking_controller.h>
 #include <executorch/examples/qualcomm/oss_scripts/llama/runner/utils.h>
 #include <executorch/extension/llm/runner/stats.h>
 #include <pytorch/tokenizers/tokenizer.h>
@@ -46,6 +47,17 @@ class TokenGenerator {
       std::unique_ptr<executorch::extension::MethodMeta> method_meta);
 
   virtual ~TokenGenerator() = default;
+  virtual void reset() {}
+  uint64_t last_token() const {
+    return last_token_;
+  }
+  bool is_eos(uint64_t token) const { return eos_ids_->count(token) != 0; }
+  executorch::runtime::Error configure_thinking(
+      bool repair_eos,
+      bool enable_budget,
+      int32_t budget,
+      const std::vector<uint64_t>& prompt);
+  uint64_t select_thinking_token(uint64_t sampled, int64_t remaining_slots);
   /**
    * @brief Initialize I/O tensor and allocate I/O data buffer.
    * @param buffer_manager Pointer to IMemAlloc instance; by default, it uses a
@@ -77,13 +89,18 @@ class TokenGenerator {
       int32_t seq_len,
       std::function<void(const std::string&)> token_callback,
       bool dump_logits,
-      AttentionSinkRopeRunner* attention_sink_rope_runner);
+      AttentionSinkRopeRunner* attention_sink_rope_runner,
+      bool ignore_eos = false);
   inline const size_t total_token_generator_io_size_in_bytes() const {
-    return input_toks_.size + input_pos_.size + attention_mask_.size +
-        window_attention_mask_.size + logits_.size;
+    return align_shared_buffer_allocation_size(input_toks_.size) +
+        align_shared_buffer_allocation_size(input_pos_.size) +
+        align_shared_buffer_allocation_size(attention_mask_.size) +
+        align_shared_buffer_allocation_size(window_attention_mask_.size) +
+        align_shared_buffer_allocation_size(logits_.size);
   }
 
  protected:
+  uint64_t last_token_{0};
   tokenizers::Tokenizer* tokenizer_;
   DecoderRunner* decoder_runner_;
   KVManager* kv_manager_;
@@ -111,17 +128,23 @@ class TokenGenerator {
 
   // stats
   executorch::llm::Stats* stats_;
+  // True SWA uses a shorter window attention mask than the full context.
+  bool true_swa_enabled_swa_{false};
+  int32_t window_context_len_swa_{0};
 
   /**
    * @brief Fill in I/O buffers with prompt token and position.
    * @param cur_token Current token.
    * @param start_pos Starting position.
    */
-  virtual void prepare_io(uint64_t cur_token, int64_t start_pos);
+  virtual executorch::runtime::Error prepare_io(
+      uint64_t cur_token,
+      int64_t start_pos);
 
  private:
   // metadata
   Metadata metadata_;
+  ThinkingController thinking_;
 
   // Unused by default, only used when dump_logits_path is provided.
   std::vector<std::byte> token_all_logits_;

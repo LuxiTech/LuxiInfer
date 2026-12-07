@@ -7,9 +7,11 @@
  */
 
 #include <executorch/examples/qualcomm/oss_scripts/llama/runner/token_generator.h>
+#include <chrono>
 #include <numeric>
 
 using executorch::aten::TensorImpl;
+using executorch::runtime::Error;
 using executorch::runtime::EValue;
 using executorch::runtime::MethodMeta;
 using executorch::runtime::Result;
@@ -44,8 +46,7 @@ TokenGenerator::TokenGenerator(
   input_toks_.size = metadata_.ar_len * sizeof(int64_t);
   input_pos_.size = metadata_.ar_len * sizeof(int32_t);
   attention_mask_.dtype = attention_mask->scalar_type();
-  attention_mask_.size = metadata_.ar_len * metadata_.context_len *
-      attention_mask_.getElementSize();
+  attention_mask_.size = attention_mask->nbytes();
 
   switch (metadata_.cache_mode) {
     case CacheMode::StaticCahce:
@@ -55,8 +56,7 @@ TokenGenerator::TokenGenerator(
       Result<TensorInfo> window_attention_mask =
           method_meta->input_tensor_meta(2);
       window_attention_mask_.dtype = window_attention_mask->scalar_type();
-      window_attention_mask_.size = metadata_.ar_len * metadata_.context_len *
-          window_attention_mask_.getElementSize();
+      window_attention_mask_.size = window_attention_mask->nbytes();
       break;
     }
     default:
@@ -65,8 +65,7 @@ TokenGenerator::TokenGenerator(
   }
 
   logits_.dtype = logits->scalar_type();
-  logits_.size =
-      metadata_.ar_len * metadata_.vocab_size * logits_.getElementSize();
+  logits_.size = logits->nbytes();
 }
 void TokenGenerator::init_io(
     IMemAlloc* buffer_manager,
@@ -90,6 +89,7 @@ void TokenGenerator::init_io(
 
   // [I]: attention_mask
   Result<TensorInfo> attention_mask = method_meta->input_tensor_meta(idx++);
+  attention_mask_.size = attention_mask->nbytes();
   attention_mask_.data = buffer_manager->allocate(attention_mask_.size);
   attention_mask_.tensor = std::make_unique<TensorImpl>(
       attention_mask->scalar_type(),
@@ -106,6 +106,11 @@ void TokenGenerator::init_io(
   if (metadata_.cache_mode == CacheMode::HybridCache) {
     Result<TensorInfo> window_attention_mask =
         method_meta->input_tensor_meta(idx++);
+    window_attention_mask_.size = window_attention_mask->nbytes();
+    const auto window_mask_sizes = window_attention_mask->sizes();
+    window_context_len_swa_ = window_mask_sizes[window_mask_sizes.size() - 1];
+    true_swa_enabled_swa_ =
+        kv_manager_->uses_swa_mask(window_context_len_swa_);
     window_attention_mask_.data =
         buffer_manager->allocate(window_attention_mask_.size);
     window_attention_mask_.tensor = std::make_unique<TensorImpl>(
@@ -165,6 +170,7 @@ void TokenGenerator::init_io(
 
   // [O]: logits
   Result<TensorInfo> logits = method_meta->output_tensor_meta(0);
+  logits_.size = logits->nbytes();
   logits_.data = buffer_manager->allocate(logits_.size);
   logits_.tensor = std::make_unique<TensorImpl>(
       logits->scalar_type(),
@@ -210,12 +216,85 @@ const std::vector<std::byte>& TokenGenerator::get_all_logits() {
 }
 
 // This function only considers the case where token_generator_ar_len equals 1.
-void TokenGenerator::prepare_io(uint64_t cur_token, int64_t start_pos) {
+executorch::runtime::Error TokenGenerator::configure_thinking(
+    bool repair_eos,
+    bool enable_budget,
+    int32_t budget,
+    const std::vector<uint64_t>& prompt) {
+  thinking_ = ThinkingController();
+  if (!repair_eos && !enable_budget) {
+    return executorch::runtime::Error::Ok;
+  }
+  std::vector<uint64_t> ids;
+  for (const auto* text :
+       {"<think>", "</think>", "<|im_start|>", "<|im_end|>"}) {
+    auto encoded = tokenizer_->encode(text, 0, 0);
+    ET_CHECK_OR_RETURN_ERROR(
+        encoded.ok() && encoded.get().size() == 1 &&
+            encoded.get()[0] < static_cast<uint64_t>(metadata_.vocab_size),
+        InvalidArgument,
+        "Thinking controls require single-token ChatML/think markers: %s",
+        text);
+    ids.push_back(encoded.get()[0]);
+  }
+  ET_CHECK_OR_RETURN_ERROR(
+      std::unordered_set<uint64_t>(ids.begin(), ids.end()).size() ==
+              ids.size() &&
+          eos_ids_->count(ids[0]) == 0 && eos_ids_->count(ids[1]) == 0,
+      InvalidArgument,
+      "Think markers must be distinct tokens and must not be EOS");
+  auto header = tokenizer_->encode("<|im_start|>assistant\n", 0, 0);
+  ET_CHECK_OR_RETURN_ERROR(
+      header.ok() && !header.get().empty() && header.get()[0] == ids[2],
+      InvalidArgument,
+      "Cannot encode assistant header");
+  thinking_.begin_turn(
+      repair_eos,
+      enable_budget,
+      budget,
+      ids[0],
+      ids[1],
+      ids[2],
+      ids[3],
+      header.get(),
+      prompt);
+  return executorch::runtime::Error::Ok;
+}
+
+uint64_t TokenGenerator::select_thinking_token(
+    uint64_t sampled,
+    int64_t remaining_slots) {
+  if (!thinking_.enabled()) {
+    return sampled;
+  }
+  const auto token =
+      thinking_.select(sampled, eos_ids_->count(sampled) > 0, remaining_slots);
+  if (thinking_.reason() != ThinkingController::Reason::None) {
+    const char* reason = thinking_.reason() == ThinkingController::Reason::Eos
+        ? "early_eos"
+        : (thinking_.reason() == ThinkingController::Reason::Budget
+               ? "think_budget"
+               : "context_limit");
+    ET_LOG(
+        Info,
+        "[QNN_THINK] forced_close reason=%s, sampled=%llu, emitted=%llu, thinking_tokens=%lld, remaining_slots=%lld",
+        reason,
+        static_cast<unsigned long long>(sampled),
+        static_cast<unsigned long long>(token),
+        static_cast<long long>(thinking_.generated_think_tokens()),
+        static_cast<long long>(remaining_slots));
+  }
+  return token;
+}
+
+Error TokenGenerator::prepare_io(uint64_t cur_token, int64_t start_pos) {
+  kv_manager_->prepare_attention_lengths(attention_mask_.data, 1, start_pos);
   // update input_tok
   *input_toks_.data =
       metadata_.use_int64_token ? cur_token : static_cast<int32_t>(cur_token);
   // update position_ids
   *input_pos_.data = static_cast<int32_t>(start_pos);
+  return Error::Ok;
 }
 
 Result<int64_t> TokenGenerator::generate(
@@ -224,9 +303,18 @@ Result<int64_t> TokenGenerator::generate(
     int32_t seq_len,
     std::function<void(const std::string&)> token_callback,
     bool dump_logits,
-    AttentionSinkRopeRunner* attention_sink_rope_runner) {
+    AttentionSinkRopeRunner* attention_sink_rope_runner,
+    bool ignore_eos) {
   ET_CHECK_MSG(
       !tokens.empty(), "Token generation loop shouldn't take empty tokens");
+  last_token_ = tokens.back();
+  if (dump_logits) {
+    token_all_logits_.clear();
+  }
+  if (!ignore_eos && eos_ids_->count(tokens.back()) > 0) {
+    ET_LOG(Info, "Reached EOS after prefill; stopping generation");
+    return 0;
+  }
   int64_t pos = start_pos; // position in the sequence
   int shifted_pos = start_pos;
   bool enable_attention_sink = attention_sink_rope_runner != nullptr;
@@ -235,7 +323,11 @@ Result<int64_t> TokenGenerator::generate(
   uint64_t cur_token = tokens.back();
   uint64_t prev_token;
   // Rearrange KV cache first
-  kv_manager_->rearrange_cache(metadata_.ar_len);
+  if (true_swa_enabled_swa_) {
+    kv_manager_->rearrange_cache_swa(metadata_.ar_len);
+  } else {
+    kv_manager_->rearrange_cache(metadata_.ar_len);
+  }
   std::vector<int32_t> attention_map(metadata_.ar_len);
   std::iota(attention_map.begin(), attention_map.end(), -1);
 
@@ -255,12 +347,22 @@ Result<int64_t> TokenGenerator::generate(
       attention_mask_.data, attention_map, metadata_.ar_len, shifted_pos);
   // Initialize window attention mask with current position
   if (metadata_.cache_mode == CacheMode::HybridCache) {
-    kv_manager_->init_attention_mask(
-        window_attention_mask_.data,
-        attention_map,
-        metadata_.ar_len,
-        shifted_pos,
-        metadata_.sliding_window);
+    if (true_swa_enabled_swa_) {
+      kv_manager_->init_attention_mask_swa(
+          window_attention_mask_.data,
+          attention_map,
+          metadata_.ar_len,
+          shifted_pos,
+          window_context_len_swa_,
+          metadata_.sliding_window);
+    } else {
+      kv_manager_->init_attention_mask(
+          window_attention_mask_.data,
+          attention_map,
+          metadata_.ar_len,
+          shifted_pos,
+          metadata_.sliding_window);
+    }
   }
 
   // Initialize the output of the module
@@ -270,8 +372,14 @@ Result<int64_t> TokenGenerator::generate(
       "Failed to set output tensor for module %s",
       method_name_.c_str());
 
+  using Clock = std::chrono::steady_clock;
+  std::chrono::duration<double, std::milli> prepare_time{0};
+  std::chrono::duration<double, std::milli> execute_time{0};
+  std::chrono::duration<double, std::milli> sampling_time{0};
+  std::chrono::duration<double, std::milli> cache_time{0};
+  std::chrono::duration<double, std::milli> callback_time{0};
   // Generate our tokens
-  while (pos < seq_len - 1) {
+  while (pos < seq_len - 1 && !decoder_runner_->is_stop_requested()) {
     // The current position plus the future generated cache exceeds the cache
     // size, which means we need to remove eviction_batch_size key-value cache
     // entries to make room for new tokens.
@@ -286,20 +394,35 @@ Result<int64_t> TokenGenerator::generate(
           attention_mask_.data, attention_map, metadata_.ar_len, shifted_pos);
       // Initialize window attention mask with current position
       if (metadata_.cache_mode == CacheMode::HybridCache) {
-        kv_manager_->init_attention_mask(
-            window_attention_mask_.data,
-            attention_map,
-            metadata_.ar_len,
-            shifted_pos,
-            metadata_.sliding_window);
+        if (true_swa_enabled_swa_) {
+          kv_manager_->init_attention_mask_swa(
+              window_attention_mask_.data,
+              attention_map,
+              metadata_.ar_len,
+              shifted_pos,
+              window_context_len_swa_,
+              metadata_.sliding_window);
+        } else {
+          kv_manager_->init_attention_mask(
+              window_attention_mask_.data,
+              attention_map,
+              metadata_.ar_len,
+              shifted_pos,
+              metadata_.sliding_window);
+        }
       }
     }
 
     // Fill in the token and position data
-    prepare_io(cur_token, shifted_pos);
+    const auto prepare_start = Clock::now();
+    ET_CHECK_OK_OR_RETURN_ERROR(prepare_io(cur_token, shifted_pos));
+    const auto execute_start = Clock::now();
+    prepare_time += execute_start - prepare_start;
 
     // Run inference
     auto logits_res = decoder_runner_->step(method_name_, inputs_);
+    const auto execute_end = Clock::now();
+    execute_time += execute_end - execute_start;
     if (dump_logits) {
       token_all_logits_.insert(
           token_all_logits_.end(),
@@ -313,43 +436,79 @@ Result<int64_t> TokenGenerator::generate(
 
     prev_token = cur_token;
 
+    const auto sampling_start = Clock::now();
     stats_->on_sampling_begin();
     cur_token =
         decoder_runner_->logits_to_token(logits_tensor, metadata_.ar_len);
+    cur_token = select_thinking_token(cur_token, seq_len - (pos + 1));
+    last_token_ = cur_token;
     stats_->on_sampling_end();
+    decoder_runner_->record_token(cur_token);
+    const auto cache_start = Clock::now();
+    sampling_time += cache_start - sampling_start;
 
     // Update KV Cache with the output results
-    kv_manager_->update_cache(
-        metadata_.ar_len, shifted_pos, metadata_.ar_len, {});
+    if (true_swa_enabled_swa_) {
+      kv_manager_->update_cache_swa(
+          metadata_.ar_len, shifted_pos, metadata_.ar_len, {});
+    } else {
+      kv_manager_->update_cache(
+          metadata_.ar_len, shifted_pos, metadata_.ar_len, {});
+    }
     // Update attention mask with current position
     kv_manager_->update_attention_mask(
         attention_mask_.data, metadata_.ar_len, shifted_pos, metadata_.ar_len);
     if (metadata_.cache_mode == CacheMode::HybridCache) {
-      kv_manager_->update_attention_mask(
-          window_attention_mask_.data,
-          metadata_.ar_len,
-          shifted_pos,
-          metadata_.ar_len,
-          metadata_.sliding_window);
+      if (true_swa_enabled_swa_) {
+        kv_manager_->update_attention_mask_swa(
+            window_attention_mask_.data,
+            attention_map,
+            metadata_.ar_len,
+            shifted_pos,
+            metadata_.ar_len,
+            window_context_len_swa_,
+            metadata_.sliding_window);
+      } else {
+        kv_manager_->update_attention_mask(
+            window_attention_mask_.data,
+            metadata_.ar_len,
+            shifted_pos,
+            metadata_.ar_len,
+            metadata_.sliding_window);
+      }
     }
     shifted_pos++;
     pos++;
+    const auto callback_start = Clock::now();
+    cache_time += callback_start - cache_start;
 
     // print the token as string, decode it with the Tokenizer object
     ET_ASSIGN_OR_RETURN_TOKENIZER(
         decoded_token__, tokenizer_->decode(prev_token, cur_token));
-    token_callback(decoded_token__);
+    if (token_callback) {
+      token_callback(decoded_token__);
+    }
+    callback_time += Clock::now() - callback_start;
 
-    // data-dependent terminating condition: we have n_eos_ number of EOS
-    if (eos_ids_->count(cur_token) > 0) {
-      printf("\n");
-      ET_LOG(Info, "\nReached to the end of generation");
+    if (!ignore_eos && eos_ids_->count(cur_token) > 0) {
+      ET_LOG(Info, "Reached EOS; stopping generation");
       break;
     }
   }
+  ET_LOG(
+      Info,
+      "Decode timing: steps=%ld prepare=%.3f ms execute=%.3f ms sampling=%.3f ms cache=%.3f ms callback=%.3f ms",
+      pos - start_pos,
+      prepare_time.count(),
+      execute_time.count(),
+      sampling_time.count(),
+      cache_time.count(),
+      callback_time.count());
 
   // Check if generation was truncated due to seq_len limit (no EOS token)
-  if (eos_ids_->count(cur_token) == 0 && pos >= seq_len - 1) {
+  if (ignore_eos && pos >= seq_len - 1) {
+    ET_LOG(Info, "Reached seq_len limit (%d) with ignore_eos enabled", seq_len);
+  } else if (eos_ids_->count(cur_token) == 0 && pos >= seq_len - 1) {
     printf("\n");
     ET_LOG(
         Info,

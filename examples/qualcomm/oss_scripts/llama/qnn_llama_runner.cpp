@@ -15,7 +15,12 @@
  *
  */
 
+#ifdef __ANDROID__
+#include <executorch/backends/qualcomm/runtime/QnnDevice.h>
+#include <executorch/backends/qualcomm/runtime/QnnModelStore.h>
+#endif
 #include <executorch/backends/qualcomm/runtime/QnnExecuTorch.h>
+#include <executorch/examples/qualcomm/oss_scripts/llama/runner/cli_options.h>
 #include <executorch/examples/qualcomm/oss_scripts/llama/runner/runner.h>
 #include <executorch/extension/llm/runner/irunner.h>
 #include <executorch/runtime/platform/log.h>
@@ -23,6 +28,15 @@
 #include <fstream>
 #include <vector>
 
+#ifdef __ANDROID__
+DEFINE_bool(device_info, false, "Print the detected Qualcomm device and exit.");
+DEFINE_string(model_store, "", "Root of the per-SoC model directories.");
+DEFINE_string(model_id, "", "Model directory name inside the device's SoC directory.");
+#endif
+DEFINE_string(
+    op_package_dir,
+    "",
+    "Directory containing deployed QNN op packages.");
 DEFINE_string(decoder_model_version, "llama2", "The decoder model to execute.");
 DEFINE_string(
     model_path,
@@ -36,6 +50,7 @@ DEFINE_string(
     output_path,
     "outputs.txt",
     "Executorch inference data output path.");
+DEFINE_string(stats_output_path, "", "Write one Stats JSON record per turn.");
 DEFINE_string(
     performance_output_path,
     "inference_speed.txt",
@@ -74,6 +89,14 @@ DEFINE_bool(
     false,
     "Specifies to use shared buffers for zero-copy use case between the application and device/co-processor associated with the backend.");
 DEFINE_int32(num_iters, 1, "total num of iterations to run.");
+DEFINE_bool(
+    ignore_eos,
+    false,
+    "Ignore EOS and continue to seq_len for fixed-length benchmarking.");
+DEFINE_double(
+    repetition_penalty,
+    1.0,
+    "Penalty for tokens in the most recent 256 prompt/generated tokens; >= 1.0, 1.0 disables it. Runtime only.");
 DEFINE_int32(
     ngram,
     0,
@@ -100,135 +123,25 @@ std::vector<std::string> CollectPrompts(int argc, char** argv) {
   return prompts;
 }
 
-std::string get_formatted_prompt(
-    const std::string& prompt,
-    const std::string& system_prompt,
-    example::DecoderModelVersion decoder_model_version) {
-  std::string formatted_prompt;
-  switch (decoder_model_version) {
-    case example::DecoderModelVersion::kLlama2:
-    case example::DecoderModelVersion::kQwen2_5:
-    case example::DecoderModelVersion::kCodegen:
-      formatted_prompt.append(prompt);
-      break;
-    case example::DecoderModelVersion::kLlama3:
-      if (!system_prompt.empty()) {
-        formatted_prompt.append(
-            "<|start_header_id|>system<|end_header_id|>\n\n");
-        formatted_prompt.append(system_prompt);
-        formatted_prompt.append("<|eot_id|>");
-      }
-      formatted_prompt.append("<|start_header_id|>user<|end_header_id|>\n\n");
-      formatted_prompt.append(prompt);
-      formatted_prompt.append(
-          "<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n");
-      break;
-    case example::DecoderModelVersion::kGemma:
-    case example::DecoderModelVersion::kGemma3:
-      formatted_prompt.append("<start_of_turn>user\n");
-      formatted_prompt.append(prompt);
-      formatted_prompt.append("<end_of_turn>\n");
-      formatted_prompt.append("<start_of_turn>model\n");
-      if (!system_prompt.empty()) {
-        formatted_prompt.append(system_prompt);
-        formatted_prompt.append("<end_of_turn>\n");
-      }
-      break;
-    case example::DecoderModelVersion::kGemma2:
-      formatted_prompt.append("<start_of_turn>user\n");
-      formatted_prompt.append(prompt);
-      formatted_prompt.append("<end_of_turn>\n");
-      formatted_prompt.append("<start_of_turn>model\n");
-      break;
-    case example::DecoderModelVersion::kGemma4:
-      formatted_prompt.append("<bos>");
-      if (!system_prompt.empty()) {
-        formatted_prompt.append("<|turn>system\n");
-        formatted_prompt.append(system_prompt);
-        formatted_prompt.append("<turn|>\n");
-      }
-      formatted_prompt.append("<|turn>user\n");
-      formatted_prompt.append(prompt);
-      formatted_prompt.append("<turn|>\n");
-      formatted_prompt.append("<|turn>model\n");
-      break;
-    case example::DecoderModelVersion::kGranite:
-      if (!system_prompt.empty()) {
-        formatted_prompt.append("<|start_of_role|>system<|end_of_role|>");
-        formatted_prompt.append(system_prompt);
-        formatted_prompt.append("<|end_of_text|>\n");
-      }
-      formatted_prompt.append("<|start_of_role|>user<|end_of_role|>");
-      formatted_prompt.append(prompt);
-      formatted_prompt.append("<|end_of_text|>\n");
-      formatted_prompt.append("<|start_of_role|>assistant<|end_of_role|>");
-      break;
-    case example::DecoderModelVersion::kPhi4:
-      if (!system_prompt.empty()) {
-        formatted_prompt.append("<|system|>");
-        formatted_prompt.append(system_prompt);
-        formatted_prompt.append("<|end|>");
-      }
-      formatted_prompt.append("<|user|>");
-      formatted_prompt.append(prompt);
-      formatted_prompt.append("<|end|><|assistant|>");
-      break;
-    case example::DecoderModelVersion::kQwen3:
-      formatted_prompt.append("<|im_start|>user\n");
-      formatted_prompt.append(prompt);
-      formatted_prompt.append("<|im_end|>\n");
-      if (!system_prompt.empty()) {
-        formatted_prompt.append("<|im_start|>system\n");
-        formatted_prompt.append(system_prompt);
-        formatted_prompt.append("<|im_end|>\n");
-      }
-      formatted_prompt.append("<|im_start|>assistant");
-      break;
-    case example::DecoderModelVersion::kSmollm2_135m:
-      if (!system_prompt.empty()) {
-        formatted_prompt.append("<|im_start|>system\n");
-        formatted_prompt.append(system_prompt);
-        formatted_prompt.append("<|im_end|>\n");
-      }
-      formatted_prompt.append("<|im_start|>user\n");
-      formatted_prompt.append(prompt);
-      formatted_prompt.append("<|im_end|>\n");
-      formatted_prompt.append("<|im_start|>assistant\n\n");
-      break;
-    case example::DecoderModelVersion::kSmollm3:
-      if (!system_prompt.empty()) {
-        formatted_prompt.append("<|im_start|>system\n");
-        formatted_prompt.append(system_prompt);
-        formatted_prompt.append("\n\n");
-      }
-      formatted_prompt.append("<|im_start|>user\n");
-      formatted_prompt.append(prompt);
-      formatted_prompt.append("<|im_end|>\n");
-      formatted_prompt.append("<|im_start|>assistant\n");
-      break;
-    case example::DecoderModelVersion::kGlm:
-      formatted_prompt.append("<|user|>\n");
-      formatted_prompt.append(prompt);
-      if (!system_prompt.empty()) {
-        formatted_prompt.append("<|system|>\n");
-        formatted_prompt.append(system_prompt);
-      }
-      formatted_prompt.append("<|assistant|>\n");
-      break;
-    default:
-      ET_CHECK_MSG(false, "unsupported llama version");
-      break;
-  }
-  return formatted_prompt;
-}
+DEFINE_bool(
+    repair_think_eos,
+    false,
+    "Replace premature EOS inside think with </think>");
+DEFINE_bool(
+    enable_think_budget,
+    false,
+    "Limit thinking tokens and continue with the answer");
+DEFINE_int32(
+    think_budget,
+    512,
+    "Maximum generated thinking tokens when enabled");
 
-void start_runner(
+executorch::runtime::Error start_runner(
     std::unique_ptr<executorch::extension::Module> module,
     std::vector<std::string>& prompts,
     std::unique_ptr<executorch::extension::Module> attention_sink_rope_module) {
-  bool use_tokenized_prompt =
-      gflags::GetCommandLineFlagInfoOrDie("tokenized_prompt").is_default ? false
-                                                                         : true;
+  const bool use_tokenized_prompt =
+      !gflags::GetCommandLineFlagInfoOrDie("tokenized_prompt").is_default;
   // create llama runner
   example::Runner runner(
       std::move(module),
@@ -244,50 +157,88 @@ void start_runner(
       FLAGS_window,
       FLAGS_gcap,
       nullptr,
-      std::move(attention_sink_rope_module));
+      std::move(attention_sink_rope_module),
+      static_cast<float>(FLAGS_repetition_penalty));
   auto decoder_model_version = runner.get_decoder_model_version();
+  ET_CHECK_MSG(decoder_model_version.ok(), "Failed to load decoder model");
   std::vector<char> buf;
   buf.reserve(5 * FLAGS_seq_len); // assume each token is around 5 char
   std::ofstream fout(FLAGS_output_path.c_str());
+  auto stats_callback = example::turn_stats_writer(FLAGS_stats_output_path);
   auto callback = [&](const std::string& piece) {
     for (const char c : piece) {
       buf.push_back(c);
     }
   };
   executorch::extension::llm::GenerationConfig config{
-      true,
-      "",
-      "",
-      false,
-      -1,
-      false,
-      FLAGS_seq_len,
-      static_cast<float>(FLAGS_temperature),
-      0,
-      0};
+      .echo = true,
+      .ignore_eos = FLAGS_ignore_eos,
+      .seq_len = FLAGS_seq_len,
+      .temperature = static_cast<float>(FLAGS_temperature)};
+  config.repair_think_eos = FLAGS_repair_think_eos;
+  config.enable_think_budget = FLAGS_enable_think_budget;
+  config.think_budget = FLAGS_think_budget;
+  switch (decoder_model_version.get()) {
+    case example::DecoderModelVersion::kLlama2:
+    case example::DecoderModelVersion::kLlama3:
+    case example::DecoderModelVersion::kGemma:
+    case example::DecoderModelVersion::kGemma2:
+    case example::DecoderModelVersion::kGemma3:
+      config.num_bos = 1;
+      break;
+    default:
+      // ChatML has no BOS; Gemma4 already includes it in its chat template.
+      break;
+  }
   if (use_tokenized_prompt) {
-    runner.generate_from_prompt_or_file(
-        FLAGS_tokenized_prompt.c_str(), use_tokenized_prompt, config, callback);
-  } else {
-    // generate tokens & store inference output
-    for (int i = 0; i < FLAGS_num_iters; i++) {
-      for (const auto& prompt : prompts) {
-        std::string formatted_prompt;
-        formatted_prompt = get_formatted_prompt(
-            prompt, FLAGS_system_prompt, decoder_model_version.get());
-        runner.generate_from_prompt_or_file(
-            formatted_prompt.c_str(), use_tokenized_prompt, config, callback);
-      }
+    prompts = {FLAGS_tokenized_prompt};
+  }
+  for (int i = 0; i < FLAGS_num_iters; ++i) {
+    if (i > 0) {
+      runner.reset();
+    }
+    for (const auto& prompt : prompts) {
+      // Token files and Qwen2.5 base completions bypass the chat template.
+      const auto input =
+          use_tokenized_prompt || *decoder_model_version == example::kQwen2_5
+          ? prompt
+          : runner.format_chat_turn(prompt, FLAGS_system_prompt);
+      ET_CHECK_OK_OR_RETURN_ERROR(runner.generate_from_prompt_or_file(
+          input.c_str(), use_tokenized_prompt, config, callback, stats_callback));
     }
   }
 
   fout.write(buf.data(), buf.size());
   fout.close();
+  return executorch::runtime::Error::Ok;
 }
 
 int main(int argc, char** argv) {
   std::vector<std::string> prompts = CollectPrompts(argc, argv);
   gflags::ParseCommandLineFlags(&argc, &argv, true);
+#ifdef __ANDROID__
+  using namespace executorch::backends::qnn;
+  const auto& device = DeviceProbe::detect(FLAGS_op_package_dir);
+  if (FLAGS_device_info) {
+    printf("%s v%u %s ExecuTorch %s\n", device.soc_model, device.htp_arch,
+           device.android_abi, device.runtime_version);
+    return 0;
+  }
+  if (!FLAGS_model_store.empty() || !FLAGS_model_id.empty()) {
+    try {
+      const auto root = model_store::resolve_directory(
+          device, FLAGS_model_store, FLAGS_model_id, FLAGS_op_package_dir);
+      DeviceResolver::validate_deltanet_package(device, FLAGS_op_package_dir);
+      FLAGS_model_path =
+          model_store::require_file(root / "hybrid_llama_qnn.pte");
+      FLAGS_tokenizer_path = model_store::require_file(root / "tokenizer.json");
+    } catch (const std::exception& error) {
+      fprintf(stderr, "%s\n", error.what());
+      return 1;
+    }
+  }
+#endif
+  example::set_op_package_directory(FLAGS_op_package_dir);
   if (!gflags::GetCommandLineFlagInfoOrDie("prompt").is_default &&
       !gflags::GetCommandLineFlagInfoOrDie("tokenized_prompt").is_default) {
     ET_CHECK_MSG(false, "Only provide prompt or tokenized_input but not both.");
@@ -309,8 +260,6 @@ int main(int argc, char** argv) {
             FLAGS_attention_sink_rope_path.c_str(),
             executorch::extension::Module::LoadMode::MmapUseMlockIgnoreErrors);
   }
-  start_runner(
-      std::move(module), prompts, std::move(attention_sink_rope_module));
-
-  return 0;
+  return static_cast<int>(start_runner(
+      std::move(module), prompts, std::move(attention_sink_rope_module)));
 }

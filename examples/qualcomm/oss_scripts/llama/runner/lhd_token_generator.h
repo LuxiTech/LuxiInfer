@@ -87,6 +87,12 @@ class LhdTokenGenerator : public TokenGenerator {
 
   ~LhdTokenGenerator() = default;
 
+  void reset() override {
+    is_lhd_branch_initialized_ = false;
+    ngrams_pool_ =
+        NgramContainer(metadata_.vocab_size, metadata_.ngram, metadata_.gcap);
+  }
+
   /**
      * @brief Generate tokens with lookahead decoding.
      * @param tokens Vector of input tokens.
@@ -101,7 +107,8 @@ class LhdTokenGenerator : public TokenGenerator {
       int32_t seq_len,
       std::function<void(const std::string&)> token_callback,
       bool dump_logits,
-      AttentionSinkRopeRunner* attention_sink_rope_runner) override;
+      AttentionSinkRopeRunner* attention_sink_rope_runner,
+      bool ignore_eos = false) override;
 
  private:
   // Bring base class's virtual prepare_io into scope so the overload below

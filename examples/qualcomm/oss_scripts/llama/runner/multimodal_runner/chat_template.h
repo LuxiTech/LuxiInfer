@@ -163,48 +163,41 @@ inline std::vector<Message> prepare_messages(
   return messages;
 }
 
-inline std::string apply_chat_template(
+inline std::vector<MultimodalInput> format_chat_inputs(
+    std::vector<MultimodalInput> media,
     const std::string& prompt,
     const std::string& system_prompt,
-    example::ModelVersion model_version) {
-  return std::visit(
-      [&](const auto& model) {
-        return apply_chat_template(system_prompt, prompt, model);
-      },
-      model_version);
-}
-
-std::vector<MultimodalInput> dispatch_inputs(
-    const std::vector<MultimodalInput>& inputs,
-    const std::string& formatted_prompt) {
-  // Dispatch a formatted prompt into text and multimodal inputs at each
-  // placeholder token position.
-  //
-  // VLM example (SmolVLM):
-  //   inputs:  [cat.jpg (image)]
-  //   prompt:  "<|im_start|>User:<fake_token_around_image><global-img><image>"
-  //            "<fake_token_around_image>Can you describe this image?
-  //            "<end_of_utterance>\nAssistant:"
-  //   returns: ["<|im_start|>User:<fake_token_around_image><global-img>",
-  //             cat.jpg,
-  //             "<fake_token_around_image>Can you describe this image?
-  //             "<end_of_utterance>\nAssistant:"]
-  //
-  // ALM example (Granite Speech):
-  //   inputs:  [speech.wav (audio)]
-  //   prompt:  "<|start_of_role|>user<|end_of_role|><audio>can you transcribe
-  //   the speech into a written format?"
-  //            "<|end_of_text|>\n<|start_of_role|>assistant<|end_of_role|>"
-  //   returns: ["<|start_of_role|>user<|end_of_role|>",
-  //             speech.wav,
-  //             "can you transcribe the speech into a written format?
-  //             "<|end_of_text|>\n<|start_of_role|>assistant<|end_of_role|>"]
+    example::ModelVersion model_version,
+    std::optional<bool> previous_ended_with_eos,
+    bool thinking = false) {
+  std::string formatted_prompt;
+  size_t search_start = 0;
+  if (const auto* vision =
+          std::get_if<example::VisionLanguageModel>(&model_version)) {
+    formatted_prompt = apply_chat_template(
+        system_prompt, prompt, *vision, previous_ended_with_eos, thinking);
+    // A literal <image> in the Qwen system message is text.
+    if (*vision == example::VisionLanguageModel::kQwen3_5 &&
+        !previous_ended_with_eos.has_value() && !system_prompt.empty()) {
+      search_start = sizeof("<|im_start|>system\n") - 1 + system_prompt.size();
+    }
+  } else {
+    formatted_prompt = apply_chat_template(
+        system_prompt,
+        prompt,
+        std::get<example::AudioLanguageModel>(model_version));
+  }
+  if (media.empty()) {
+    media.emplace_back(std::move(formatted_prompt));
+    return media;
+  }
   std::vector<MultimodalInput> dispatched_inputs;
   size_t prompt_pos = 0;
 
-  for (const auto& input : inputs) {
+  for (auto& input : media) {
     if (input.is_image()) {
-      size_t img_token_pos = formatted_prompt.find(IMG_TOKEN, prompt_pos);
+      size_t img_token_pos =
+          formatted_prompt.find(IMG_TOKEN, std::max(prompt_pos, search_start));
       if (img_token_pos != std::string::npos) {
         // Add text before the image token
         if (img_token_pos > prompt_pos) {
@@ -212,7 +205,7 @@ std::vector<MultimodalInput> dispatch_inputs(
               formatted_prompt.substr(prompt_pos, img_token_pos - prompt_pos));
         }
         // Add the image input
-        dispatched_inputs.emplace_back(input);
+        dispatched_inputs.emplace_back(std::move(input));
         // Move position over the image token
         prompt_pos = img_token_pos + IMG_TOKEN.length();
       }
@@ -225,7 +218,7 @@ std::vector<MultimodalInput> dispatch_inputs(
               prompt_pos, audio_token_pos - prompt_pos));
         }
         // Add the audio input
-        dispatched_inputs.emplace_back(input);
+        dispatched_inputs.emplace_back(std::move(input));
         // Move position over the audio token
         prompt_pos = audio_token_pos + AUDIO_TOKEN.length();
       }

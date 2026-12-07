@@ -66,6 +66,7 @@ class QnnBackendUnifiedRegistry {
       const QnnExecuTorchOptions* options,
       std::shared_ptr<QnnBackendBundle>& bundle);
 
+  bool HasHtpOpPackageAbi(const char* provider, const char* abi);
   void CleanupExpired();
 
  private:

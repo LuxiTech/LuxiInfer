@@ -38,6 +38,9 @@ from executorch.examples.models.qwen2_5 import (
     convert_weights as convert_qwen2_5_weights,
 )
 from executorch.examples.models.qwen3 import convert_weights as convert_qwen3_weights
+from executorch.examples.models.qwen3_5 import (
+    convert_weights as convert_qwen3_5_weights,
+)
 from executorch.examples.models.smollm2 import (
     convert_weights as convert_smollm2_weights,
 )
@@ -48,6 +51,9 @@ from executorch.examples.models.smolvlm import (
     convert_weights as convert_smolvlm_weights,
 )
 
+from executorch.examples.qualcomm.custom_op.attention_support.package import (
+    use_dense_online_attention,
+)
 from executorch.examples.qualcomm.oss_scripts.llama.decoder_constants import (
     AUDIO_ENCODER,
     DECODER_MODEL_VERSION,
@@ -59,6 +65,7 @@ from executorch.examples.qualcomm.oss_scripts.llama.encoder.encoder_config impor
     GraniteSpeechEncoder,
     InternVL3Encoder,
     MultiModalityConfig,
+    Qwen35VLEncoder,
     SmolVLMEncoder,
     VisionModalityConfig,
 )
@@ -66,6 +73,7 @@ from executorch.examples.qualcomm.oss_scripts.llama.model.static_llama import (
     LlamaModel,
     LlamaModelWithoutEmbedding,
     MultiScopeAwareLlamaModel,
+    Qwen35ModelWithoutEmbedding,
 )
 
 from executorch.examples.qualcomm.oss_scripts.llama.static_llm_quant_recipe import (
@@ -86,7 +94,12 @@ from executorch.examples.qualcomm.oss_scripts.llama.static_llm_quant_recipe impo
     Qwen2_5_0_5BQuantRecipe,
     Qwen2_5_1_5BQuantRecipe,
     Qwen3_0_6BQuantRecipe,
+    Qwen3_1_7BKV8QuantRecipe,
     Qwen3_1_7BQuantRecipe,
+    Qwen3_4BQuantRecipe,
+    Qwen3_5_0_8BQuantRecipe,
+    Qwen3_5_2BQuantRecipe,
+    Qwen3_5QuantRecipe,
     Smollm2QATQuantRecipe,
     Smollm2QuantRecipe,
     Smollm3QuantRecipe,
@@ -99,11 +112,14 @@ from tabulate import tabulate
 BASE_DIR = os.path.dirname(__file__)
 
 
-LLM_VARIANT_ARCHS: Dict[str, LlamaModel] = {
+LLM_VARIANT_ARCHS: Dict[str, Type[LlamaModel]] = {
     "gemma3-1b": MultiScopeAwareLlamaModel,
     "granite_speech_3_3-2b": LlamaModelWithoutEmbedding,
     "smolvlm_500m_instruct": LlamaModelWithoutEmbedding,
     "internvl3_1b": LlamaModelWithoutEmbedding,
+    "qwen3_5-0_8b": Qwen35ModelWithoutEmbedding,
+    "qwen3_5-2b": Qwen35ModelWithoutEmbedding,
+    "qwen3_5-4b": Qwen35ModelWithoutEmbedding,
     "gemma2-2b": MultiScopeAwareLlamaModel,
 }
 
@@ -114,7 +130,7 @@ class LLMModelConfig(ABC):
     Base class for all LLM Models, including native Llama and Hugging Face Models.
     This class stores configs for each supported LLM model, including quant config
 
-    repo_id: Hugging Face Repo ID.
+    repo_id: Default Hugging Face repo ID, if the model has a public weight source.
     params_path: Path to model's config.json. If the corresponding .json has not yet exist, please create one.
     convert_weights: Used to convert Hugging Face weights parameters to Static Decoder's parameter naming.
     decoder_model_version: This is to determine the chat template to use during runtime(qnn_llama_runner).
@@ -129,12 +145,13 @@ class LLMModelConfig(ABC):
     r1: Enable SpinQuant R1 quantization optimization.
     r2: Enable SpinQuant R2 quantization optimization.
     r3: Enable SpinQuant R3 quantization optimization.
+    use_weight_sharing: Share eligible weights across HTP prefill/decode graphs. Defaults to True.
     quant_recipe: Quantization recipe to use when setting quant configs for the model.
     qat_recipe: Optional QAT-specific quantization recipe. Used only when --qat is set;
                 if None, falls back to quant_recipe.
     """
 
-    repo_id: str
+    repo_id: Optional[str]
     params_path: str
     convert_weights: Callable
     # TODO: Replace decoder_model_version with chat_template.jinja
@@ -148,6 +165,7 @@ class LLMModelConfig(ABC):
     r2: bool
     r3: bool
     quant_recipe: StaticLLMQuantRecipe
+    use_weight_sharing: bool = True
     qat_recipe: Optional[Type[StaticLLMQuantRecipe]] = None
 
     def __str__(self):  # noqa: C901
@@ -196,6 +214,14 @@ class LLMModelConfig(ABC):
 
 
 SUPPORTED_LLM_MODELS: Dict[str, LLMModelConfig] = {}
+
+
+def quant_recipe_for_export(config, args):
+    if args.qat and config.qat_recipe:
+        return config.qat_recipe
+    if use_dense_online_attention(args):
+        return Qwen3_1_7BKV8QuantRecipe
+    return config.quant_recipe
 
 
 def register_llm_model(
@@ -530,6 +556,68 @@ class Qwen3_1_7B(LLMModelConfig):
     r2 = False
     r3 = True
     quant_recipe = Qwen3_1_7BQuantRecipe
+
+
+@register_llm_model("qwen3-4b")
+@dataclass(init=False, frozen=True)
+class Qwen3_4B(LLMModelConfig):
+    repo_id: str = "Qwen/Qwen3-4B"
+    params_path: str = os.path.join(
+        BASE_DIR, "../../../models/qwen3/config/4b_config.json"
+    )
+    convert_weights = convert_qwen3_weights
+    transform_weight = False
+    instruct_model = True
+    num_sharding = 4
+    masked_softmax = True
+    seq_mse_candidates = 0
+    r1 = False
+    r2 = False
+    r3 = True
+    quant_recipe = Qwen3_4BQuantRecipe
+
+
+@dataclass(init=False, frozen=True)
+class _Qwen3_5Base(LLMModelConfig):
+    transform_weight = False
+    instruct_model = True
+    num_sharding = 1
+    masked_softmax = False
+    seq_mse_candidates = 50
+    r1 = False
+    r2 = False
+    r3 = False
+    convert_weights = convert_qwen3_5_weights
+
+
+@register_llm_model("qwen3_5-0_8b", modality_encoders=Qwen35VLEncoder)
+@dataclass(init=False, frozen=True)
+class Qwen3_5_0_8B(_Qwen3_5Base):
+    repo_id: str = "Qwen/Qwen3.5-0.8B"
+    params_path: str = os.path.join(
+        BASE_DIR, "../../../models/qwen3_5/config/0_8b_config.json"
+    )
+    quant_recipe = Qwen3_5_0_8BQuantRecipe
+
+
+@register_llm_model("qwen3_5-2b", modality_encoders=Qwen35VLEncoder)
+@dataclass(init=False, frozen=True)
+class Qwen3_5_2B(_Qwen3_5Base):
+    repo_id: str = "Qwen/Qwen3.5-2B"
+    params_path: str = os.path.join(
+        BASE_DIR, "../../../models/qwen3_5/config/2b_config.json"
+    )
+    quant_recipe = Qwen3_5_2BQuantRecipe
+
+
+@register_llm_model("qwen3_5-4b", modality_encoders=Qwen35VLEncoder)
+@dataclass(init=False, frozen=True)
+class Qwen3_5_4B(_Qwen3_5Base):
+    repo_id: str = "Qwen/Qwen3.5-4B"
+    params_path: str = os.path.join(
+        BASE_DIR, "../../../models/qwen3_5/config/4b_config.json"
+    )
+    quant_recipe = Qwen3_5QuantRecipe
 
 
 @register_llm_model("smollm2_135m")

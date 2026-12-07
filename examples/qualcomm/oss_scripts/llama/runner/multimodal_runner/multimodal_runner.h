@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -45,6 +46,7 @@ enum class Modality {
 enum class VisionLanguageModel {
   kSmolvlm = 0,
   kInternvl3,
+  kQwen3_5,
 };
 
 enum class AudioLanguageModel {
@@ -89,10 +91,39 @@ class QNNMultimodalRunner
       const bool shared_buffer = false,
       const int ngram = 0,
       const int window = 0,
-      const int gcap = 0);
+      const int gcap = 0,
+      const float repetition_penalty = 1.0f,
+      size_t repeat_last_n = RepetitionPenalty::kDefaultWindowSize);
 
   bool is_loaded() const override;
+  ~QNNMultimodalRunner() override;
   executorch::runtime::Error load() override;
+  void stop() override;
+  void reset() override;
+  void prepare_generation() {
+    stop_requested_.store(false, std::memory_order_relaxed);
+    generation_prepared_ = true;
+  }
+  int64_t context_position() const {
+    return cur_pos_;
+  }
+  int32_t context_length() const {
+    return context_len_;
+  }
+  bool context_valid() const {
+    return context_valid_;
+  }
+  bool can_start_prefill(int64_t input_tokens = 1) const {
+    return prompt_processor_
+        ? prompt_processor_->can_prefill(cur_pos_, input_tokens)
+        : cur_pos_ == 0;
+  }
+  const std::string& error_message() const {
+    return error_message_;
+  }
+  bool reached_eos() const {
+    return has_pending_token_ && token_generator_->is_eos(pending_token_);
+  }
 
   executorch::runtime::Error generate(
       const std::vector<executorch::extension::llm::MultimodalInput>& inputs,
@@ -106,6 +137,15 @@ class QNNMultimodalRunner
   get_encoder_method_meta();
 
  private:
+  executorch::runtime::Result<bool> validate_embedding_io(
+      const executorch::runtime::MethodMeta& embedding,
+      const executorch::runtime::MethodMeta& decoder,
+      int32_t ar);
+  executorch::runtime::Error fail(
+      executorch::runtime::Error code,
+      std::string message);
+  std::string error_message_;
+
   // Modules
   std::unique_ptr<executorch::extension::Module> encoder_;
   std::unique_ptr<executorch::extension::Module> tok_embedding_;
@@ -114,6 +154,8 @@ class QNNMultimodalRunner
   inline static const std::string kEncoderForwardName = "forward";
 
   int32_t context_len_{0};
+  int32_t prompt_ar_len_{1};
+  int32_t position_id_dim_{1};
 
   int ngram_{0};
   int window_{0};
@@ -121,13 +163,21 @@ class QNNMultimodalRunner
 
   // Defaults to StaticCahce, indicating that the model does not use a
   // global/local architecture.
-  CacheMode cache_mode_{CacheMode::StaticCahce};
   int64_t cur_pos_{0};
+  int32_t position_delta_{0};
+  uint64_t pending_token_{0};
+  bool has_pending_token_{false};
+  bool context_valid_{true};
+  // An owner can publish a request for cancellation before entering generate().
+  bool generation_prepared_{false};
+  std::atomic<bool> stop_requested_{false};
 
   std::string tokenizer_path_;
   std::string performance_output_path_;
   std::string dump_logits_path_;
   float temperature_;
+  float repetition_penalty_;
+  size_t repeat_last_n_;
   EvalMode eval_mode_;
   bool shared_buffer_;
 

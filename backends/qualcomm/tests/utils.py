@@ -202,7 +202,6 @@ class TestQNN(unittest.TestCase):
     sentence_dataset: str = ""
     pretrained_weight: str = ""
     profile_level: int = 0
-    op_package_dir: str = ""
     target: str = ""
     model_name: str = ""
     backend: str = ""

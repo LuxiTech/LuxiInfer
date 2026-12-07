@@ -9,6 +9,7 @@
 #include <executorch/examples/qualcomm/oss_scripts/llama/runner/multimodal_runner/multimodal_token_generator.h>
 #include <numeric>
 using executorch::aten::TensorImpl;
+using executorch::runtime::Error;
 using executorch::runtime::MethodMeta;
 using executorch::runtime::Result;
 using executorch::runtime::TensorInfo;
@@ -45,6 +46,8 @@ MultimodalTokenGenerator::MultimodalTokenGenerator(
       metadata_(metadata) {
   // Set input_toks_.size to 0 since we use embeddings instead
   input_toks_.size = 0;
+  input_pos_.size =
+      metadata_.ar_len * metadata_.position_id_dim * sizeof(int32_t);
   input_embedding_.size =
       metadata_.ar_len * metadata_.embedding_dim * sizeof(float);
 }
@@ -89,6 +92,7 @@ void MultimodalTokenGenerator::init_io(
   if (metadata_.cache_mode == CacheMode::HybridCache) {
     Result<TensorInfo> window_attention_mask =
         method_meta->input_tensor_meta(idx++);
+    window_attention_mask_.size = window_attention_mask->nbytes();
     window_attention_mask_.data =
         buffer_manager->allocate(window_attention_mask_.size);
     window_attention_mask_.tensor = std::make_unique<TensorImpl>(
@@ -187,11 +191,12 @@ void MultimodalTokenGenerator::init_io(
 }
 
 // This function only considers the case where token_generator_ar_len equals 1.
-void MultimodalTokenGenerator::prepare_io(
+Error MultimodalTokenGenerator::prepare_io(
     uint64_t cur_token,
     int64_t start_pos) {
+  kv_manager_->prepare_attention_lengths(attention_mask_.data, 1, start_pos);
   // Generate embedding for current token using embedding runner
-  tok_embedding_runner_->prefill({cur_token});
+  ET_CHECK_OK_OR_RETURN_ERROR(tok_embedding_runner_->prefill({cur_token}));
   const TensorStruct<float>& text_embeddings =
       tok_embedding_runner_->get_prompt_embeddings();
   int64_t embedding_dim = text_embeddings.tensor->size(2);
@@ -202,7 +207,13 @@ void MultimodalTokenGenerator::prepare_io(
       metadata_.ar_len * embedding_dim * sizeof(float));
 
   // update position_ids
-  *input_pos_.data = static_cast<int32_t>(start_pos);
+  for (int i = 0; i < metadata_.ar_len; ++i) {
+    const int32_t pos = static_cast<int32_t>(start_pos + position_delta_ + i);
+    for (int dim = 0; dim < metadata_.position_id_dim; ++dim) {
+      input_pos_.data[dim * metadata_.ar_len + i] = pos;
+    }
+  }
+  return Error::Ok;
 }
 
 } // namespace example

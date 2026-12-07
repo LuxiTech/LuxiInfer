@@ -26,6 +26,7 @@
 #define QNN_RUNTIME_LPAI_AFFINITY "qnn_runtime_lpai_affinity"
 #define QNN_RUNTIME_LPAI_CORE_SELECTION "qnn_runtime_lpai_core_selection"
 #define QNN_RUNTIME_HEAP_PROFILING_PATH "qnn_runtime_heap_profiling_path"
+#define QNN_RUNTIME_OP_PACKAGE_DIRECTORY "qnn_runtime_op_package_directory"
 
 #if defined(_MSC_VER)
 #if defined(QNN_EXECUTORCH_BUILDING_DLL)
@@ -91,6 +92,12 @@ QNN_EXECUTORCH_EXPORT void QnnExecuTorchAddCustomMemTensorAddr(
 
 /// Free the allocated shared memory.
 QNN_EXECUTORCH_EXPORT void QnnExecuTorchFreeCustomMem(void* buffer_ptr);
+
+/// Check an ABI tag or exported function in a registered HTP op package.
+/// Keep its loaded QNN methods alive while using the result.
+QNN_EXECUTORCH_EXPORT bool QnnExecuTorchHasHtpOpPackageAbi(
+    const char* provider,
+    const char* abi);
 
 /// Register the QNN backend with the ExecuTorch runtime living in the caller's
 /// module. On Windows the backend DLL and the runner exe each carry a private

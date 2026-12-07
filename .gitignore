@@ -6,6 +6,8 @@
 .mypy_cache/
 .venv/
 __pycache__/
+*.pyc
+*.pyo
 
 # Build and tool-generated files
 arm_test/
@@ -37,6 +39,13 @@ backends/mlx/serialization/mlx_graph_schema.py
 pip-out/
 build-profiling/
 **/ddr_*_temp
+
+llama-output/*
+llama_qnn/*
+
+run.log*
+
+mybuild.sh
 
 # Any exported models and profiling outputs
 *.bin
@@ -101,4 +110,50 @@ zephyr_dev_root.backup.*/
 # Agents
 .claude/*.local.*
 extension/pybindings/mlx.metallib
+examples/qualcomm/oss_scripts/llama/generate_single_weight_heatmaps.py
+examples/qualcomm/oss_scripts/llama/weigh_comparison.py
+examples/qualcomm/oss_scripts/llama/weight_change.py
+examples/qualcomm/oss_scripts/llama/weight_comparison.py
+
+weight_analysis/
+weight_heatmaps/
+
+run*.log*
+java_pid*.hprof
+llama-output/
+llama_qnn/
+luxi/
+*output-qnn/
+*.pt
+*.pte
+*.pth
+
+mybuild.sh
+attention-debug/
+forward.dlc
+
+examples/qualcomm/oss_scripts/llama/pte_compare.py
+transformers_test.py
+
+.claude/skills/hunter-qualcomm-refresh
+.claude/skills/hunter-qualcomm-merge
+
+examples/qualcomm/oss_scripts/llama/qwen35_adaptation_status.txt
+
+test.sh
+export.sh
+
+export.log-*
+examples/qualcomm/oss_scripts/llama/qwen35_qualcomm_adaptation_ppt_outline.txt
+
+bench_0622_0620_test/
+charts/
+qwen_mha2sha_attention_test_record.txt
 .Package.swift/backend_mlx_resources/*.metallib
+
+# Local calibration data and historical experiments (kept outside source control)
+/.mv
+/bench_0625_0625_test/
+/examples/qualcomm/oss_scripts/llama/artifacts/BAAI/
+/examples/qualcomm/oss_scripts/llama/assets/samples/luxi_*
+Instagram-competitors-analysis-report-template-1-1024x853.png

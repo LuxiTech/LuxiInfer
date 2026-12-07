@@ -71,6 +71,8 @@ QNN_TENSOR_TYPE_MAP = {
     int: PyQnnManager.Qnn_DataType_t.QNN_DATATYPE_UINT_32,
 }
 
+_CONSTANT_QUANT_CHUNK_ELEMENTS = 1 << 20
+
 PER_CHANNEL_ENCODING = {
     exir_ops.edge.quantized_decomposed.quantize_per_channel.default,
     exir_ops.edge.quantized_decomposed.dequantize_per_channel.default,
@@ -359,20 +361,39 @@ class NodeVisitor:
             )
             scale = quant_attrs[QCOM_SCALE]
             zero_point = quant_attrs[QCOM_ZERO_POINT]
-            tensor = (
-                tensor.div(scale).add(zero_point).round().to(quant_configs[QCOM_DTYPE])
-            )
+            if (
+                tensor.is_contiguous()
+                and tensor.numel() > _CONSTANT_QUANT_CHUNK_ELEMENTS
+            ):
+                flat = tensor.view(-1)
+                quantized = torch.empty_like(tensor, dtype=quant_configs[QCOM_DTYPE])
+                destination = quantized.view(-1)
+                for start in range(0, flat.numel(), _CONSTANT_QUANT_CHUNK_ELEMENTS):
+                    end = min(start + _CONSTANT_QUANT_CHUNK_ELEMENTS, flat.numel())
+                    destination[start:end].copy_(
+                        flat[start:end]
+                        .div(scale)
+                        .add(zero_point)
+                        .round()
+                        .to(quant_configs[QCOM_DTYPE])
+                    )
+                tensor = quantized
+            else:
+                tensor = (
+                    tensor.div(scale)
+                    .add(zero_point)
+                    .round()
+                    .to(quant_configs[QCOM_DTYPE])
+                )
         # Since we're using torch.int32 to store 16bit data
         # need to make it compact here for QNN to correctly retrieve data
         if quant_configs.get(QCOM_DTYPE) == torch.uint16:
             tensor = tensor.to(torch.uint16)
         # Make the backends access data correctly
         if quant_configs.get(QCOM_BITWIDTH) == 4:
-            mask = torch.full(tensor.size(), 0x0F, dtype=torch.int8)
-            tensor = torch.bitwise_and(mask, tensor)
+            tensor = torch.bitwise_and(tensor, 0x0F)
         elif quant_configs.get(QCOM_BITWIDTH) == 2:
-            mask = torch.full(tensor.size(), 0x03, dtype=torch.int8)
-            tensor = torch.bitwise_and(mask, tensor)
+            tensor = torch.bitwise_and(tensor, 0x03)
         return tensor
 
     def get_tensor_type(
@@ -511,6 +532,7 @@ class NodeVisitor:
         nodes_to_wrappers: Dict[str, Dict[int, PyQnnManager.TensorWrapper]],
         node_name: str = None,
         wrapper_idx: int = 0,
+        quantization_source_node: Optional[torch.fx.Node] = None,
     ) -> PyQnnManager.TensorWrapper:
         """
         Covert torch.Tensor to TensorWrapper
@@ -539,8 +561,9 @@ class NodeVisitor:
         tensor_type = self.get_tensor_type(
             tensor_source_node, tensor_type, output_index
         )
+        quantization_source_node = quantization_source_node or tensor_source_node
         quant_encoding, quant_configs = self.get_quant_encoding_conf(
-            tensor_source_node, target_build_node
+            quantization_source_node, target_build_node
         )
         dtype = self.get_data_type(tensor, quant_configs)
         if isinstance(tensor, torch._subclasses.fake_tensor.FakeTensor):
@@ -560,7 +583,7 @@ class NodeVisitor:
             if quant_configs:
                 tensor = self.get_quant_tensor_value(
                     tensor,
-                    tensor_source_node.meta[QCOM_QUANT_ATTRS],
+                    quantization_source_node.meta[QCOM_QUANT_ATTRS],
                     quant_configs,
                 )
             tensor_wrapper = PyQnnManager.TensorWrapper(

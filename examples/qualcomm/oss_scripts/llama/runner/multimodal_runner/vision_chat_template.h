@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <executorch/examples/qualcomm/oss_scripts/llama/runner/chatml.h>
+
 #include <executorch/examples/qualcomm/oss_scripts/llama/runner/multimodal_runner/multimodal_runner.h>
 #include <executorch/runtime/platform/log.h>
 #include <string>
@@ -43,6 +45,11 @@ inline VisionSpecialTokens get_special_tokens(
       tokens.global_img = "";
       tokens.fake_wrap_start = "<img>";
       tokens.fake_wrap_end = "</img>";
+      break;
+    case example::VisionLanguageModel::kQwen3_5:
+      tokens.global_img = "";
+      tokens.fake_wrap_start = "<|vision_start|>";
+      tokens.fake_wrap_end = "<|vision_end|>";
       break;
     default:
       break;
@@ -82,7 +89,9 @@ inline std::string expand_image_tokens(
 inline std::string apply_chat_template(
     const std::string& system_prompt,
     const std::string& prompt,
-    example::VisionLanguageModel model_version) {
+    example::VisionLanguageModel model_version,
+    std::optional<bool> previous_ended_with_eos = std::nullopt,
+    bool thinking = false) {
   std::string formatted_prompt;
   VisionSpecialTokens specials = get_special_tokens(model_version);
 
@@ -109,6 +118,13 @@ inline std::string apply_chat_template(
       formatted_prompt.append(expand_image_tokens(prompt, specials));
       formatted_prompt.append("<|im_end|>assistant\n");
       break;
+    }
+    case example::VisionLanguageModel::kQwen3_5: {
+      return example::chatml_turn(
+                 expand_image_tokens(prompt, specials),
+                 system_prompt,
+                 previous_ended_with_eos) +
+          (thinking ? "<think>\n" : "<think>\n\n</think>\n\n");
     }
     default:
       ET_CHECK_MSG(false, "unsupported Vision-Language model version");

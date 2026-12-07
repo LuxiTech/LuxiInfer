@@ -14,6 +14,7 @@
 #include <executorch/examples/qualcomm/oss_scripts/llama/runner/kv_manager.h>
 #include <executorch/examples/qualcomm/oss_scripts/llama/runner/utils.h>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace example {
@@ -24,6 +25,11 @@ namespace example {
 
 class PromptProcessor {
  public:
+  struct PrefillResult {
+    int64_t num_committed_tokens;
+    std::optional<uint64_t> next_token;
+  };
+
   struct Metadata {
     int32_t context_len;
     int64_t num_heads;
@@ -33,6 +39,7 @@ class PromptProcessor {
     bool use_int64_token;
     int sliding_window;
     CacheMode cache_mode;
+    bool mapped_attention = false;
   };
   PromptProcessor(
       DecoderRunner* decoder_runner,
@@ -60,6 +67,12 @@ class PromptProcessor {
    */
   virtual const std::vector<std::byte>& get_all_logits();
 
+  int32_t prefill_capacity() const {
+    return metadata_.mapped_attention
+        ? metadata_.context_len
+        : metadata_.context_len - metadata_.ar_len;
+  }
+
   /**
    * Prefill an LLM Module with the given text input.
    * @param prompt_tokens The text prompt tokens to the LLM Module. Encoded by
@@ -68,20 +81,26 @@ class PromptProcessor {
    * Module.
    * @param dump_logits Used to save all logits. Only enable when analyzing
    * accuracy.
-   * @return The next token of the LLM Module after prefill.
+   * @return Committed token count and the next token, or no next token when
+   * cancelled. Previously committed AR blocks remain in the cache.
    */
-  executorch::runtime::Result<uint64_t> prefill(
-      std::vector<uint64_t> prompt_tokens,
+  executorch::runtime::Result<PrefillResult> prefill(
+      const std::vector<uint64_t>& prompt_tokens,
       int64_t start_pos,
       bool dump_logits,
-      AttentionSinkRopeRunner* attention_sink_rope_runner);
+      AttentionSinkRopeRunner* attention_sink_rope_runner,
+      bool first_token_already_recorded = false);
   /**
    * @brief Get total I/O size in bytes (excluding the KV cache size)
    * @return Total I/O size in bytes.
    */
   inline const size_t total_prompt_processor_io_size_in_bytes() const {
-    return input_toks_.size + input_pos_.size + attention_mask_.size +
-        window_attention_mask_.size + logits_.size;
+    return align_shared_buffer_allocation_size(input_toks_.size) +
+        align_shared_buffer_allocation_size(input_pos_.size) +
+        align_shared_buffer_allocation_size(attention_mask_.size) +
+        align_shared_buffer_allocation_size(window_attention_mask_.size) +
+        align_shared_buffer_allocation_size(last_token_index_.size) +
+        align_shared_buffer_allocation_size(logits_.size);
   }
 
  protected:
@@ -112,6 +131,7 @@ class PromptProcessor {
   TensorStruct<int32_t> input_pos_;
   TensorStructRaw attention_mask_;
   TensorStructRaw window_attention_mask_;
+  TensorStruct<int32_t> last_token_index_{};
   TensorStructRaw logits_;
 
   // layer -> TensorImpl
@@ -125,6 +145,10 @@ class PromptProcessor {
   std::vector<executorch::aten::Tensor> output_tensors_;
   // Used for attention sink to evict KV cache.
   std::vector<executorch::runtime::EValue> cache_inputs_;
+
+  // True SWA uses a shorter window attention mask than the full context.
+  bool true_swa_enabled_swa_{false};
+  int32_t window_context_len_swa_{0};
 
   // Unused by default, only used when dump_logits_path is provided.
   std::vector<std::byte> prompt_all_logits_;

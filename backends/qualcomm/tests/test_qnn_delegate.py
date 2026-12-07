@@ -11500,78 +11500,6 @@ class TestUtilsScript(TestQNN):
             performance_file = f"{tmp_dir}/e_out/performance.json"
             self.assertTrue(os.path.isfile(performance_file))
 
-    def test_custom_op_1(self):
-        if not self.required_envs([self.op_package_dir]):
-            self.skipTest("missing required envs")
-        cmds = [
-            "python",
-            f"{self.executorch_root}/examples/qualcomm/custom_op/custom_ops_1.py",
-            "--artifact",
-            self.artifact_dir,
-            "--build_folder",
-            self.build_folder,
-            "--device",
-            self.device,
-            "--soc_model",
-            self.soc_model,
-            "--target",
-            self.target,
-            "--ip",
-            self.ip,
-            "--port",
-            str(self.port),
-            "--op_package_dir",
-            self.op_package_dir,
-            "--build_op_package",
-        ]
-        if self.host:
-            cmds.extend(["--host", self.host])
-        if self.enable_x86_64:
-            cmds.extend(["--enable_x86_64"])
-
-        p = subprocess.Popen(cmds, stdout=subprocess.DEVNULL)
-        with Listener((self.ip, self.port)) as listener:
-            conn = listener.accept()
-            p.communicate()
-            msg = json.loads(conn.recv())
-            self.assertTrue(msg["is_close"])
-
-    def test_custom_op_2(self):
-        if not self.required_envs([self.op_package_dir]):
-            self.skipTest("missing required envs")
-        cmds = [
-            "python",
-            f"{self.executorch_root}/examples/qualcomm/custom_op/custom_ops_2.py",
-            "--artifact",
-            self.artifact_dir,
-            "--build_folder",
-            self.build_folder,
-            "--device",
-            self.device,
-            "--model",
-            self.model,
-            "--target",
-            self.target,
-            "--ip",
-            self.ip,
-            "--port",
-            str(self.port),
-            "--op_package_dir",
-            self.op_package_dir,
-            "--build_op_package",
-        ]
-        if self.host:
-            cmds.extend(["--host", self.host])
-        if self.enable_x86_64:
-            cmds.extend(["--enable_x86_64"])
-
-        p = subprocess.Popen(cmds, stdout=subprocess.DEVNULL)
-        with Listener((self.ip, self.port)) as listener:
-            conn = listener.accept()
-            p.communicate()
-            msg = json.loads(conn.recv())
-            self.assertTrue(msg["is_close"])
-
     def test_debugger_generate_optrace(self):
         cmds = [
             "python",
@@ -11829,13 +11757,6 @@ def setup_environment():
         type=str,
     )
     parser.add_argument(
-        "-d",
-        "--op_package_dir",
-        help="Path to operator package which generates from qnn-op-package-generator",
-        default="",
-        type=str,
-    )
-    parser.add_argument(
         "--llama_artifacts",
         help="A folder that contains: weight, tokenizer, and params.",
         type=str,
@@ -11875,7 +11796,6 @@ def setup_environment():
     TestQNN.compile_only = args.compile_only
     TestQNN.pre_gen_pte = args.pre_gen_pte
     TestQNN.llama_artifacts = args.llama_artifacts
-    TestQNN.op_package_dir = args.op_package_dir
     TestQNN.target = args.target
     TestQNN.backend = args.backend
     TestQNN.static_llm_eval_method = args.static_llm_eval_method

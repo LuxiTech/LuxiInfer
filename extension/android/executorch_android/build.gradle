@@ -24,10 +24,27 @@ spotless {
 def qnnVersion = System.properties['qnnVersion']
 def execuTorchVersion = System.properties['execuTorchVersion']
 def flavor = System.properties['flavor']
+def qwen35Modules = providers.gradleProperty('executorchQwen35Modules').orNull
+def jniLibsDir = project.file(project.findProperty('executorchJniLibsDir') ?: '../../../cmake-out-android-so/')
+
+def runtimeNotices = tasks.register('copyRuntimeNotices', Sync) {
+    from('../../../LICENSES/BSD-3-Clause.txt') {
+        rename { 'ExecuTorch-LICENSE.txt' }
+    }
+    from('../../../NOTICE')
+    from('../../../LICENSES') {
+        include 'LicenseRef-LuxiTech-NC.*'
+    }
+    into(layout.buildDirectory.dir('generated/runtimeNotices/META-INF/executorch'))
+}
 
 android {
     namespace = "org.pytorch.executorch"
     compileSdk = 34
+
+    if (qwen35Modules) {
+        packaging.jniLibs.keepDebugSymbols += ['**/libQnn*.so', '**/libet_qnnop*.so']
+    }
 
     defaultConfig {
         minSdk = 23
@@ -43,7 +60,8 @@ android {
 
     sourceSets {
         main {
-            jniLibs.srcDirs = ['../../../cmake-out-android-so/']
+            jniLibs.srcDirs = [jniLibsDir]
+            resources.srcDir(layout.buildDirectory.dir('generated/runtimeNotices'))
         }
         androidTest {
             resources.srcDirs += ['src/androidTest/resources']
@@ -52,6 +70,44 @@ android {
     kotlinOptions {
         jvmTarget = "11"
         freeCompilerArgs += ["-Xjvm-default=all"]
+    }
+}
+
+tasks.named('preBuild').configure { dependsOn(runtimeNotices) }
+
+def qnnRuntimeLibs = fileTree(dir: jniLibsDir, includes: ['*/libQnnHtp*.so', '*/libQnnSystem.so'])
+if (qwen35Modules || !qnnRuntimeLibs.isEmpty()) {
+    def qnnLicenseAssets = layout.buildDirectory.dir('generated/qnnLicenseAssets')
+    def copyQnnLicenses = tasks.register('copyQnnLicenses', Sync) {
+        def sdkRoot = providers.environmentVariable('QNN_SDK_ROOT').orNull
+        if (!sdkRoot) {
+            throw new GradleException('Set QNN_SDK_ROOT to the QAIRT SDK used for the bundled QNN libraries.')
+        }
+        ['LICENSE.pdf', 'QNN_NOTICE.txt'].each { name ->
+            def licenseFile = new File(sdkRoot, name)
+            if (!licenseFile.isFile() || licenseFile.length() == 0) {
+                throw new GradleException("Missing or empty QAIRT license file: ${licenseFile}")
+            }
+            from(licenseFile) { into 'licenses/qualcomm' }
+        }
+        into(qnnLicenseAssets)
+    }
+    android.sourceSets.main.assets.srcDir(qnnLicenseAssets)
+    tasks.named('preBuild').configure { dependsOn(copyQnnLicenses) }
+}
+
+if (qwen35Modules) {
+    tasks.matching { it.name == 'bundleReleaseAar' }.configureEach {
+        inputs.property('qwen35Modules', qwen35Modules)
+        inputs.file(project.file('check_qwen35_aar.py'))
+        doLast {
+            project.exec {
+                commandLine(['python3',
+                    project.file('check_qwen35_aar.py').absolutePath,
+                    project.layout.buildDirectory.file('outputs/aar/executorch_android-release.aar').get().asFile.absolutePath,
+                    '--modules'] + qwen35Modules.split(',').collect { it.trim() })
+            }
+        }
     }
 }
 
@@ -92,6 +148,11 @@ mavenPublishing {
                 name = "BSD 3-Clause"
                 url = "https://github.com/pytorch/executorch/blob/main/LICENSE"
                 distribution = "https://github.com/pytorch/executorch/blob/main/LICENSE"
+            }
+            license {
+                name = "Source-Available Non-Commercial License (files marked LicenseRef-LuxiTech-NC)"
+                url = "https://github.com/LuxiTech/LuxiInfer-test/blob/1.5.0/LICENSES/LicenseRef-LuxiTech-NC.txt"
+                distribution = "repo"
             }
         }
         developers {

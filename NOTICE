@@ -1,0 +1,15 @@
+LuxiInfer
+Company brand: LuxiTech
+
+Copyright (c) 2026 深圳陆兮科技有限公司 (LuxiTech Co., Ltd.)
+The company owns the copyright in the LuxiInfer source files that it authored
+in full and marked with both its copyright notice and LicenseRef-LuxiTech-NC.
+Commercial use of those files or their corresponding object code requires a
+separate written commercial license.
+Commercial licensing: https://www.luxitech.cn/
+
+LuxiInfer is based on ExecuTorch at commit
+f7140a46ff38e919c557d45b102d3ff26097c8c9. Upstream ExecuTorch code is
+distributed under its BSD license. Other third-party components retain their
+own licenses. The accompanying license texts are BSD-3-Clause.txt
+(ExecuTorch-LICENSE.txt in Android packages) and LicenseRef-LuxiTech-NC.txt.

@@ -54,6 +54,7 @@ class HtpDevice : public QnnDevice {
  private:
   void PerformanceVote();
   void ReleasePerformanceVote();
+  void SetDdrPerformanceMode(bool enabled);
 
   inline bool IsPerfModeEnabled() {
     return get_option(
@@ -79,6 +80,7 @@ class HtpDevice : public QnnDevice {
   std::vector<QnnDevice_Config_t> device_config_;
 
   std::uint32_t powerconfig_client_id_{0};
+  bool ddr_perf_mode_enabled_{false};
   QnnHtpDevice_PerfInfrastructure_t owned_htp_perf_infra_ =
       QNN_HTP_DEVICE_PERF_INFRASTRUCTURE_INIT;
   QnnHtpDevice_PerfInfrastructure_t* htp_perf_infra_{nullptr};

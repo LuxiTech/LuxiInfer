@@ -42,6 +42,9 @@ class QnnBackend {
   executorch::runtime::Error Configure(
       const QnnExecuTorchOpPackageOptions* op_package_options);
 
+  executorch::runtime::Error RegisterOpPackages(
+      const QnnExecuTorchOpPackageOptions* options);
+
   Qnn_ErrorHandle_t BackendValidateOpConfig(const Qnn_OpConfig_t& op_config) {
     return implementation_->GetQnnInterface().qnn_backend_validate_op_config(
         handle_, op_config);
@@ -49,6 +52,10 @@ class QnnBackend {
 
   Qnn_BackendHandle_t GetHandle() {
     return handle_;
+  }
+
+  bool HasHtpOpPackageAbi(const char* provider, const char* abi) const {
+    return op_package_manager_.HasHtpPackageAbi(provider, abi);
   }
 
   executorch::runtime::Error VerifyQNNSDKVersion();
@@ -61,10 +68,6 @@ class QnnBackend {
   };
 
  private:
-  void BackendRegisterOpPackage(
-      const flatbuffers::Vector<
-          flatbuffers::Offset<qnn_delegate::QnnExecuTorchOpPackageInfo>>*
-          op_packages_info);
   Qnn_BackendHandle_t handle_;
   QnnImplementation* implementation_;
   QnnOpPackageManager op_package_manager_;

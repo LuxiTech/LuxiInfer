@@ -4,11 +4,60 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
+import math
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Tuple, Union
 
 import torch
 from executorch.examples.qualcomm.oss_scripts.llama.masking_utils import AttentionMask
+
+
+def _build_mrope_positions(
+    input_ids: torch.Tensor,
+    max_context_len: int,
+    image_token_id: int,
+) -> torch.Tensor:
+    token_ids = input_ids[0].tolist()
+    positions = []
+    rope_pos = 0
+    index = 0
+    while index < len(token_ids):
+        if token_ids[index] != image_token_id:
+            next_index = index
+            while (
+                next_index < len(token_ids) and token_ids[next_index] != image_token_id
+            ):
+                next_index += 1
+            for pos in range(rope_pos, rope_pos + next_index - index):
+                positions.append([pos, pos, pos])
+            rope_pos += next_index - index
+            index = next_index
+            continue
+
+        next_index = index
+        while next_index < len(token_ids) and token_ids[next_index] == image_token_id:
+            next_index += 1
+        image_token_count = next_index - index
+        grid_size = math.isqrt(image_token_count)
+        if grid_size * grid_size != image_token_count:
+            raise ValueError(
+                f"Qwen3.5 image token count ({image_token_count}) must form a square grid."
+            )
+        for height in range(grid_size):
+            for width in range(grid_size):
+                positions.append([rope_pos, rope_pos + height, rope_pos + width])
+        rope_pos += grid_size
+        index = next_index
+
+    position_delta = rope_pos - len(token_ids)
+    while len(positions) < max_context_len:
+        pos = len(positions) + position_delta
+        positions.append([pos, pos, pos])
+
+    position_tensor = torch.tensor(
+        positions[:max_context_len], dtype=torch.int32
+    ).T.unsqueeze(1)
+    return position_tensor.expand(-1, input_ids.size(0), -1).contiguous()
 
 
 def merge_modality_embeddings(
@@ -32,7 +81,7 @@ def merge_modality_embeddings(
 @dataclass
 class DecoderInputs:
     pos_ids: torch.Tensor
-    atten_mask: AttentionMask
+    atten_mask: Union[AttentionMask, Tuple[torch.Tensor, ...]]
     k_caches: List[torch.Tensor]
     v_caches: List[torch.Tensor]
     input_ids: Optional[torch.Tensor] = None
@@ -77,12 +126,6 @@ class DecoderInference:
         self.image_token_id = image_token_id
         self.max_context_len = max_context_len
         self.max_batch_size = max_batch_size
-        self.pos_ids = (
-            torch.arange(max_context_len, dtype=torch.int32)
-            .unsqueeze(0)
-            .expand(max_batch_size, -1)
-            .contiguous()
-        )
         self._dtype = torch.int64 if use_i64_token else torch.int32
         # Always require the with-KV-cache variant of get_example_inputs so
         # pos_ids and KV cache placeholders are available.  This is required
@@ -95,7 +138,22 @@ class DecoderInference:
             f"(tokens, attn_mask, pos_ids, k_caches, v_caches) (5 elements); "
             f"got {len(example_inputs)}.  Pass the with KV-cache version."
         )
-        _, self._default_attn_mask, _, self._k_caches, self._v_caches = example_inputs
+        _, self._default_attn_mask, example_pos_ids, self._k_caches, self._v_caches = (
+            example_inputs
+        )
+        self.pos_ids = (
+            torch.arange(example_pos_ids.shape[-1], dtype=torch.int32)
+            .unsqueeze(0)
+            .expand(max_batch_size, -1)
+            .contiguous()
+        )
+        self._uses_mrope = example_pos_ids.dim() == 3 and image_token_id is not None
+
+    def to(self, device: Union[str, torch.device]) -> "DecoderInference":
+        self.pos_ids = self.pos_ids.to(device)
+        self._k_caches = [cache.to(device) for cache in self._k_caches]
+        self._v_caches = [cache.to(device) for cache in self._v_caches]
+        return self
 
     def get_inputs(
         self,
@@ -106,6 +164,8 @@ class DecoderInference:
     ) -> "DecoderInputs":
         if attn_mask is None:
             attn_mask = self._default_attn_mask
+        device = self.pos_ids.device
+        input_ids = input_ids.to(device)
         raw_input_ids: Optional[torch.Tensor] = None
         inputs_embeds: Optional[torch.Tensor] = None
         if all(
@@ -121,13 +181,24 @@ class DecoderInference:
                 tok_embedding,
                 self.audio_token_id or self.image_token_id,
             )
+        elif tok_embedding is not None:
+            inputs_embeds = tok_embedding(input_ids)
         else:
             raw_input_ids = input_ids
+        pos_ids = (
+            _build_mrope_positions(
+                input_ids,
+                self.max_context_len,
+                self.image_token_id,
+            )
+            if self._uses_mrope
+            else self.pos_ids
+        )
         return DecoderInputs(
             input_ids=raw_input_ids,
             inputs_embeds=inputs_embeds,
-            pos_ids=self.pos_ids,
-            atten_mask=attn_mask,
+            pos_ids=pos_ids.to(device),
+            atten_mask=tuple(mask.to(device) for mask in attn_mask),
             k_caches=self._k_caches,
             v_caches=self._v_caches,
         )
@@ -135,7 +206,7 @@ class DecoderInference:
     @torch.no_grad()
     def predict_step(
         self,
-        module: Union[torch.nn.Module, torch.fx.GraphModule],
+        module: Callable[..., Tuple[torch.Tensor, ...]],
         input_ids: torch.Tensor,
         attn_mask: Optional[AttentionMask] = None,
         hidden_states: Tuple[torch.Tensor, ...] = (),

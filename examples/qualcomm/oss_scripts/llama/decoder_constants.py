@@ -6,6 +6,7 @@
 
 # decode qdq file name
 DECODE_QDQ_FILENAME = "decode_qdq.pt2"
+VISION_ENCODER_INPUT_FILENAME = "vision_encoder_input"
 
 # eval methods
 PROMPT_EVAL = "prompt_eval"
@@ -58,6 +59,10 @@ DECODER_MODEL_VERSION = {
     "qwen2_5-1_5b": "qwen2_5",
     "qwen3-0_6b": "qwen3",
     "qwen3-1_7b": "qwen3",
+    "qwen3-4b": "qwen3",
+    "qwen3_5-0_8b": "qwen3_5",
+    "qwen3_5-2b": "qwen3_5",
+    "qwen3_5-4b": "qwen3_5",
     "smollm2_135m": "smollm2_135m",
     "smollm3-3b": "smollm3",
     "glm-1_5b": "glm",

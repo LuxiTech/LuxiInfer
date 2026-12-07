@@ -10,6 +10,12 @@ set(CUSTOM_OP_SRCS_FILE
 )
 set(EXECUTORCH_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../../..)
 
+option(
+  ET_QNN_RUNNER_DEV_MEM_LOG
+  "Enable developer memory logs in Qualcomm llama runners"
+  OFF
+)
+
 add_library(custom_ops ${CUSTOM_OP_SRCS_FILE})
 target_include_directories(custom_ops PUBLIC "${_common_include_directories}")
 target_include_directories(
@@ -73,7 +79,13 @@ target_link_libraries(
   quantized_ops_lib
   quantized_kernels
   tokenizers::tokenizers
+  ${CMAKE_DL_LIBS}
 )
+if(ET_QNN_RUNNER_DEV_MEM_LOG)
+  target_compile_definitions(
+    qnn_llama_runner PRIVATE ET_QNN_RUNNER_DEV_MEM_LOG=1
+  )
+endif()
 
 target_include_directories(
   qnn_llama_runner PUBLIC ${EXECUTORCH_ROOT}/extension/llm/tokenizers/include
@@ -93,6 +105,7 @@ list(
   _multimodal_runner__srcs
   ${CMAKE_CURRENT_LIST_DIR}/qnn_multimodal_runner.cpp
   ${CMAKE_CURRENT_LIST_DIR}/runner/multimodal_runner/multimodal_runner.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/runner/qwen_tokenizer.cpp
   ${CMAKE_CURRENT_LIST_DIR}/runner/multimodal_runner/multimodal_runner.h
   ${CMAKE_CURRENT_LIST_DIR}/runner/multimodal_runner/multimodal_embedding_merger.cpp
   ${CMAKE_CURRENT_LIST_DIR}/runner/multimodal_runner/multimodal_embedding_merger.h
@@ -138,7 +151,18 @@ target_link_libraries(
   quantized_ops_lib
   quantized_kernels
   tokenizers::tokenizers
+  ${CMAKE_DL_LIBS}
 )
+if(ET_QNN_RUNNER_DEV_MEM_LOG)
+  target_compile_definitions(
+    qnn_multimodal_runner PRIVATE ET_QNN_RUNNER_DEV_MEM_LOG=1
+  )
+endif()
+
+if(TARGET extension_threadpool)
+  target_link_libraries(qnn_llama_runner extension_threadpool)
+  target_link_libraries(qnn_multimodal_runner extension_threadpool)
+endif()
 
 set_target_properties(
   qnn_multimodal_runner PROPERTIES LINK_FLAGS "-Wl,-rpath='$ORIGIN'"

@@ -7,7 +7,13 @@
  */
 
 #include <executorch/examples/qualcomm/oss_scripts/llama/runner/multimodal_runner/multimodal_prompt_processor.h>
+#include <chrono>
+#include <condition_variable>
+#include <exception>
+#include <future>
+#include <mutex>
 #include <numeric>
+#include <optional>
 
 using executorch::aten::TensorImpl;
 using executorch::runtime::MethodMeta;
@@ -15,6 +21,119 @@ using executorch::runtime::Result;
 using executorch::runtime::TensorInfo;
 
 namespace example {
+namespace {
+using executorch::runtime::Error;
+
+// The CPU can fill the other registered input while the HTP consumes this one.
+// Only the decoder thread changes its TensorImpl binding.
+class PrefillEmbeddingBlocks {
+ public:
+  PrefillEmbeddingBlocks(
+      TokenEmbeddingProcessor& embedding,
+      const std::vector<uint64_t>& tokens,
+      TensorStruct<float>& input,
+      int ar,
+      int blocks)
+      : embedding_(embedding),
+        tokens_(tokens),
+        input_(input),
+        buffers_{input.data, embedding.block_buffer()},
+        ar_(ar),
+        blocks_(blocks) {}
+
+  ~PrefillEmbeddingBlocks() {
+    if (worker_.valid()) {
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stopping_ = true;
+      }
+      changed_.notify_all();
+      worker_.wait();
+    }
+    input_.data = buffers_[0];
+    input_.tensor->set_data(input_.data);
+  }
+
+  Error bind(int block) {
+    if (worker_.valid()) {
+      std::unique_lock<std::mutex> lock(mutex_);
+      changed_.wait(
+          lock, [&] { return ready_ >= block || status_ != Error::Ok; });
+      ET_CHECK_OK_OR_RETURN_ERROR(status_);
+    } else {
+      ET_CHECK_OK_OR_RETURN_ERROR(write(block));
+      if (block == 0 && blocks_ > 1) {
+        auto job = std::async(
+            std::launch::async | std::launch::deferred, [this] { produce(); });
+        if (job.wait_for(std::chrono::seconds(0)) !=
+            std::future_status::deferred) {
+          worker_ = std::move(job);
+        }
+      }
+    }
+    input_.data = buffers_[block % 2];
+    input_.tensor->set_data(input_.data);
+    return Error::Ok;
+  }
+
+  void consumed(int block) {
+    if (worker_.valid()) {
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        consumed_ = block;
+      }
+      changed_.notify_all();
+    }
+  }
+
+ private:
+  Error write(int block) {
+    return embedding_.write_block(
+        tokens_,
+        static_cast<int64_t>(block) * ar_,
+        buffers_[block % 2],
+        input_.size);
+  }
+  void produce() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    for (int block = 1; block < blocks_; ++block) {
+      changed_.wait(lock, [&] { return stopping_ || consumed_ >= block - 2; });
+      if (stopping_) {
+        return;
+      }
+      lock.unlock();
+      Error status;
+      try {
+        status = write(block);
+      } catch (const std::exception& e) {
+        ET_LOG(Error, "Embedding block %d failed: %s", block, e.what());
+        status = Error::Internal;
+      }
+      lock.lock();
+      ready_ = block;
+      status_ = status;
+      changed_.notify_all();
+      if (status != Error::Ok) {
+        return;
+      }
+    }
+  }
+
+  TokenEmbeddingProcessor& embedding_;
+  const std::vector<uint64_t>& tokens_;
+  TensorStruct<float>& input_;
+  float* const buffers_[2];
+  const int ar_;
+  const int blocks_;
+  std::mutex mutex_;
+  std::condition_variable changed_;
+  int ready_ = 0;
+  int consumed_ = -1;
+  bool stopping_ = false;
+  Error status_ = Error::Ok;
+  std::future<void> worker_;
+};
+} // namespace
 
 MultimodalPromptProcessor::MultimodalPromptProcessor(
     DecoderRunner* decoder_runner,
@@ -38,6 +157,8 @@ MultimodalPromptProcessor::MultimodalPromptProcessor(
       metadata_(metadata) {
   // Set input_toks_.size to 0 since we use embeddings instead
   input_toks_.size = 0;
+  input_pos_.size =
+      metadata_.ar_len * metadata_.position_id_dim * sizeof(int32_t);
   input_embedding_.size =
       metadata_.ar_len * metadata_.embedding_dim * sizeof(float);
 };
@@ -82,6 +203,7 @@ void MultimodalPromptProcessor::init_io(
   if (metadata_.cache_mode == CacheMode::HybridCache) {
     Result<TensorInfo> window_attention_mask =
         method_meta->input_tensor_meta(idx++);
+    window_attention_mask_.size = window_attention_mask->nbytes();
     window_attention_mask_.data =
         buffer_manager->allocate(window_attention_mask_.size);
     window_attention_mask_.tensor = std::make_unique<TensorImpl>(
@@ -139,6 +261,23 @@ void MultimodalPromptProcessor::init_io(
     }
   }
 
+  if (has_last_token_index_input(method_meta.get())) {
+    const size_t index = method_meta->num_inputs() - 1;
+    auto index_meta = method_meta->input_tensor_meta(index);
+    last_token_index_.size = index_meta->nbytes();
+    last_token_index_.data = reinterpret_cast<int32_t*>(
+        buffer_manager->allocate(last_token_index_.size));
+    last_token_index_.tensor = std::make_unique<TensorImpl>(
+        index_meta->scalar_type(),
+        index_meta->sizes().size(),
+        const_cast<TensorImpl::SizesType*>(index_meta->sizes().data()),
+        last_token_index_.data,
+        const_cast<TensorImpl::DimOrderType*>(index_meta->dim_order().data()));
+    input_tensors_.emplace_back(last_token_index_.tensor.get());
+    buffer_manager->add_memory_info(
+        last_token_index_.data, last_token_index_.size, index_meta.get());
+  }
+
   // [O]: logits
   Result<TensorInfo> logits = method_meta->output_tensor_meta(0);
   logits_.data = buffer_manager->allocate(logits_.size);
@@ -187,19 +326,41 @@ void MultimodalPromptProcessor::prepare_io(
     const TensorStruct<float>& prompt_embedding,
     int32_t num_prompt_tokens,
     int64_t prompt_pos,
-    int64_t start_pos) {
-  for (int i = 0; i < metadata_.ar_len; i++) {
-    if (!is_bert()) {
-      // Prepare pos data
-      input_pos_.data[i] = start_pos + i;
-    }
+    int64_t start_pos,
+    const std::vector<int32_t>* position_ids) {
+  const int32_t valid_tokens =
+      std::min<int64_t>(metadata_.ar_len, num_prompt_tokens - prompt_pos);
+  kv_manager_->prepare_attention_lengths(
+      attention_mask_.data, valid_tokens, start_pos);
+  if (last_token_index_.size > 0) {
+    *last_token_index_.data = valid_tokens - 1;
+  }
+  const size_t row_bytes = metadata_.embedding_dim * sizeof(float);
+  if (prompt_embedding.data) {
+    std::memcpy(
+        input_embedding_.data,
+        prompt_embedding.data + prompt_pos * metadata_.embedding_dim,
+        valid_tokens * row_bytes);
+  }
+  if (valid_tokens < metadata_.ar_len) {
+    std::memset(
+        input_embedding_.data +
+            static_cast<size_t>(valid_tokens) * metadata_.embedding_dim,
+        0,
+        (metadata_.ar_len - valid_tokens) * row_bytes);
+  }
 
-    // Prepare input token data
-    if (prompt_pos + i < num_prompt_tokens) {
-      std::memcpy(
-          input_embedding_.data + i * metadata_.embedding_dim,
-          prompt_embedding.data + (prompt_pos + i) * metadata_.embedding_dim,
-          metadata_.embedding_dim * sizeof(float));
+  if (is_bert()) {
+    return;
+  }
+  for (int i = 0; i < metadata_.ar_len; i++) {
+    for (int dim = 0; dim < metadata_.position_id_dim; ++dim) {
+      int32_t pos = static_cast<int32_t>(start_pos + i);
+      if (position_ids != nullptr && i < valid_tokens) {
+        pos =
+            (*position_ids)[(prompt_pos + i) * metadata_.position_id_dim + dim];
+      }
+      input_pos_.data[dim * metadata_.ar_len + i] = pos;
     }
   }
 }
@@ -208,16 +369,34 @@ Result<uint64_t> MultimodalPromptProcessor::prefill(
     const TensorStruct<float>& prompt_embedding,
     int64_t start_pos,
     bool dump_logits,
-    AttentionSinkRopeRunner* attention_sink_rope_runner) {
-  int32_t num_prompt_tokens = prompt_embedding.tensor->size(1);
+    AttentionSinkRopeRunner* attention_sink_rope_runner,
+    const std::vector<int32_t>* position_ids,
+    std::optional<TextEmbeddingInput> text) {
+  if (dump_logits) {
+    ET_CHECK_MSG(
+        logits_.tensor->sizes()[1] == metadata_.ar_len,
+        "Dumping all prompt logits requires an all-token logits PTE");
+    prompt_all_logits_.clear();
+  }
+  const int32_t num_prompt_tokens = text
+      ? static_cast<int32_t>(text->tokens.size())
+      : prompt_embedding.tensor->size(1);
   if (!is_bert()) {
-    ET_CHECK_MSG(
-        (start_pos + num_prompt_tokens) <=
-            (metadata_.context_len - metadata_.ar_len),
-        "The sequence length exceeds the maximum limit that the prompt processor can handle.");
+    ET_CHECK_OR_RETURN_ERROR(
+        metadata_.can_prefill(
+            start_pos, num_prompt_tokens, kv_manager_->max_cache_len()),
+        InvalidArgument,
+        "Prompt exceeds prefill capacity: start=%ld tokens=%d AR=%d context=%d max_past=%d",
+        start_pos,
+        num_prompt_tokens,
+        metadata_.ar_len,
+        metadata_.context_len,
+        metadata_.max_prefill_past);
   } else {
-    ET_CHECK_MSG(
-        start_pos == 0, "Bert model doesn't support multi-turn conversation.");
+    ET_CHECK_OR_RETURN_ERROR(
+        start_pos == 0,
+        InvalidArgument,
+        "Bert model doesn't support multi-turn conversation.");
   }
 
   // store the token
@@ -256,24 +435,73 @@ Result<uint64_t> MultimodalPromptProcessor::prefill(
           executorch::runtime::Error::Ok,
       "Failed to set output tensor for module %s",
       method_name_.c_str());
+  ET_LOG(Info, "Prefill pos=%ld method=%s", pos, method_name_.c_str());
+  const std::string cache_method = DecoderRunner::kPrefillCacheMethod;
+  const bool use_cache = !dump_logits && num_iters > 1 &&
+      decoder_runner_->is_method_loaded({cache_method});
+  if (use_cache) {
+    std::vector<executorch::aten::Tensor> cache_outputs(
+        output_tensors_.begin() + 1, output_tensors_.end());
+    ET_CHECK_OK_OR_RETURN_ERROR(
+        decoder_runner_->set_outputs(cache_method, cache_outputs));
+  }
+  ET_LOG(Info, "Cache-only prefill blocks=%d", use_cache ? num_iters - 1 : 0);
+  using Clock = std::chrono::steady_clock;
+  std::chrono::duration<double, std::milli> prepare_time{0};
+  std::chrono::duration<double, std::milli> execute_time{0};
+  std::chrono::duration<double, std::milli> cache_time{0};
+  std::optional<PrefillEmbeddingBlocks> blocks;
+  if (text) {
+    blocks.emplace(
+        text->embedding,
+        text->tokens,
+        input_embedding_,
+        metadata_.ar_len,
+        num_iters);
+  }
   for (int i = 0; i < num_iters; ++i) {
+    ET_CHECK_OR_RETURN_ERROR(
+        !decoder_runner_->is_stop_requested(), InvalidState, "Prefill stopped");
     // Fill in the embedding and position data
-    prepare_io(prompt_embedding, num_prompt_tokens, prompt_pos, pos);
+    const auto prepare_start = Clock::now();
+    if (blocks) {
+      ET_CHECK_OK_OR_RETURN_ERROR(blocks->bind(i));
+    }
+    prepare_io(
+        prompt_embedding, num_prompt_tokens, prompt_pos, pos, position_ids);
 
     // Run inference
-    decoder_runner_->step(method_name_, inputs_);
+    const auto execute_start = Clock::now();
+    prepare_time += execute_start - prepare_start;
+    const auto& method =
+        use_cache && i + 1 < num_iters ? cache_method : method_name_;
+    const auto error = decoder_runner_->execute(method, inputs_);
+    const auto cache_start = Clock::now();
+    if (blocks) {
+      blocks->consumed(i);
+    }
+    execute_time += cache_start - execute_start;
+    ET_CHECK_OR_RETURN_ERROR(
+        error == executorch::runtime::Error::Ok,
+        Internal,
+        "Prefill execution failed for method %s: 0x%x",
+        method.c_str(),
+        static_cast<unsigned>(error));
     if (dump_logits) {
       prompt_all_logits_.insert(
           prompt_all_logits_.end(),
           logits_.data,
-          logits_.data + metadata_.ar_len * metadata_.vocab_size);
+          logits_.data +
+              metadata_.ar_len * metadata_.vocab_size *
+                  logits_.getElementSize());
     }
     // In the last run, offset to the meaningful logits.
     if (i == num_iters - 1) {
       n_update = 1 + ((num_prompt_tokens - 1) % metadata_.ar_len);
     }
     // Update KV Cache with the output results
-    kv_manager_->update_cache(metadata_.ar_len, pos, n_update, {});
+    kv_manager_->update_cache(
+        metadata_.ar_len, pos, n_update, {}, method == cache_method);
 
     // Update attention mask with current position
     kv_manager_->update_attention_mask(
@@ -286,9 +514,16 @@ Result<uint64_t> MultimodalPromptProcessor::prefill(
           n_update,
           metadata_.sliding_window);
     }
+    cache_time += Clock::now() - cache_start;
     prompt_pos += metadata_.ar_len;
     pos += metadata_.ar_len;
   }
+  ET_LOG(
+      Info,
+      "Prefill timing: prepare=%.3f ms execute=%.3f ms cache=%.3f ms",
+      prepare_time.count(),
+      execute_time.count(),
+      cache_time.count());
 
   cur_token = decoder_runner_->logits_to_token(
       output_tensors_[0],

@@ -11,6 +11,7 @@
 #include <executorch/extension/llm/runner/util.h>
 #include <executorch/runtime/platform/log.h>
 #include <cinttypes>
+#include <optional>
 #include <sstream>
 #include <string>
 
@@ -51,6 +52,8 @@ struct ET_EXPERIMENTAL Stats {
   int64_t num_prompt_tokens = 0;
   // Token count from generated (total - prompt)
   int64_t num_generated_tokens = 0;
+  // Output tokens produced after prompt evaluation, when reported separately.
+  std::optional<int64_t> num_decode_tokens;
   // GPU memory stats (optional; may be zero if not available)
   // GPU memory stats (optional). Use sentinel UINT64_MAX / -1.0 to indicate
   // "not available".
@@ -98,6 +101,7 @@ struct ET_EXPERIMENTAL Stats {
     aggregate_model_execution_time_ms = 0;
     num_prompt_tokens = 0;
     num_generated_tokens = 0;
+    num_decode_tokens.reset();
     gpu_total_bytes = static_cast<uint64_t>(-1);
     gpu_free_before_load_bytes = static_cast<uint64_t>(-1);
     gpu_free_after_load_bytes = static_cast<uint64_t>(-1);
@@ -124,11 +128,16 @@ inline std::string stats_to_json_string(const Stats& stats) {
   }
   double decode_ms =
       (double)(stats.inference_end_ms - stats.prompt_eval_end_ms);
-  if (decode_ms > 0) {
+  const auto decode_tokens =
+      stats.num_decode_tokens.value_or(stats.num_generated_tokens);
+  if (decode_ms > 0 && decode_tokens > 0) {
     ss << "\"decode_token_per_sec\":"
-       << (stats.num_generated_tokens / decode_ms *
+       << (decode_tokens / decode_ms *
            stats.SCALING_FACTOR_UNITS_PER_SECOND)
        << ",";
+  }
+  if (stats.num_decode_tokens.has_value()) {
+    ss << "\"decode_tokens\":" << decode_tokens << ",";
   }
   ss << "\"prompt_tokens\":" << stats.num_prompt_tokens << ","
      << "\"generated_tokens\":" << stats.num_generated_tokens << ","
@@ -204,13 +213,15 @@ inline void print_report(const Stats& stats) {
 
   double eval_time =
       (double)(stats.inference_end_ms - stats.prompt_eval_end_ms);
+  const auto decode_tokens =
+      stats.num_decode_tokens.value_or(stats.num_generated_tokens);
   ET_LOG(
       Info,
       "\t\tGenerated %" PRIu64
       " tokens:\t%f (seconds)\t\t Rate: \t%f (tokens/second)",
-      stats.num_generated_tokens,
+      decode_tokens,
       eval_time / stats.SCALING_FACTOR_UNITS_PER_SECOND,
-      eval_time > 0 ? stats.num_generated_tokens / eval_time *
+      eval_time > 0 ? decode_tokens / eval_time *
               stats.SCALING_FACTOR_UNITS_PER_SECOND
                     : 0.0);
 

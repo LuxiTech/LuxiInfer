@@ -21,6 +21,10 @@ Under `extension/android/`,
 
 `scripts/build_android_library.sh` is a helper script to build the Java library (into .jar), native library (into .so), and the packaged AAR file.
 
+When bundling QNN HTP runtime libraries, set `QNN_SDK_ROOT` to the QAIRT SDK used for those libraries.
+The AAR build copies the SDK's `LICENSE.pdf` and `QNN_NOTICE.txt` into `assets/licenses/qualcomm/`.
+An Android app that consumes the AAR inherits both files at the same paths in its APK.
+
 The usage is:
 ```sh
 export ANDROID_SDK=/path/to/sdk

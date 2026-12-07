@@ -11,6 +11,7 @@ from executorch.examples.qualcomm.oss_scripts.llama.encoder.encoder_quant_recipe
     EncoderQuantRecipe,
     GraniteSpeechEncoderQuantRecipe,
     InternVL3EncoderQuantRecipe,
+    Qwen35VLEncoderQuantRecipe,
     SmolVLMEncoderQuantRecipe,
 )
 from executorch.examples.qualcomm.oss_scripts.llama.model.audio_encoder import (
@@ -19,6 +20,7 @@ from executorch.examples.qualcomm.oss_scripts.llama.model.audio_encoder import (
 from executorch.examples.qualcomm.oss_scripts.llama.model.vision_encoder import (
     Idefics3VisionEncoder,
     InternVL3VisionEncoder,
+    Qwen35VLVisionEncoder,
 )
 
 
@@ -69,11 +71,13 @@ class VisionModalityConfig(MultiModalityConfig):
         img_seq_len: Number of image tokens/patches in the sequence.
         img_resized_h: Target height for image resizing (pixels).
         img_resized_w: Target width for image resizing (pixels).
+        use_fp16: Skip PTQ and compile floating point vision operators on HTP.
     """
 
     img_seq_len: int
     img_resized_h: int
     img_resized_w: int
+    use_fp16: bool = False
 
     def create_encoder(self, config):
         return self.encoder_class(
@@ -118,3 +122,18 @@ class InternVL3Encoder(VisionModalityConfig):
     img_resized_h = 448
     img_resized_w = 448
     quant_recipe = InternVL3EncoderQuantRecipe
+
+
+@dataclass(init=False, frozen=True)
+class Qwen35VLEncoder(VisionModalityConfig):
+    """
+    Config for Qwen3.5-VL vision encoder.
+    """
+
+    encoder_class = Qwen35VLVisionEncoder
+    img_seq_len = 196
+    img_resized_h = 448
+    img_resized_w = 448
+    img_url = "http://images.cocodataset.org/val2017/000000039769.jpg"
+    quant_recipe = Qwen35VLEncoderQuantRecipe
+    use_fp16 = False

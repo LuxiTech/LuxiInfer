@@ -9,6 +9,9 @@
 #pragma once
 #include <executorch/examples/qualcomm/oss_scripts/llama/runner/multimodal_runner/tok_embedding_processor.h>
 #include <executorch/examples/qualcomm/oss_scripts/llama/runner/prompt_processor.h>
+#include <algorithm>
+#include <optional>
+#include <vector>
 
 namespace example {
 
@@ -18,6 +21,11 @@ namespace example {
  */
 class MultimodalPromptProcessor : public example::PromptProcessor {
  public:
+  struct TextEmbeddingInput {
+    TokenEmbeddingProcessor& embedding;
+    const std::vector<uint64_t>& tokens;
+  };
+
   struct Metadata {
     int32_t context_len;
     int64_t num_heads;
@@ -27,7 +35,25 @@ class MultimodalPromptProcessor : public example::PromptProcessor {
     bool use_int64_token;
     int sliding_window;
     CacheMode cache_mode;
+    int32_t position_capacity;
     int32_t embedding_dim = 0;
+    int32_t position_id_dim = 1;
+    int32_t max_prefill_past = INT32_MAX;
+
+    bool can_prefill(
+        int64_t start_pos,
+        int64_t num_tokens,
+        int64_t max_cache_len) const {
+      if (ar_len <= 0 || context_len < ar_len || position_capacity < ar_len ||
+          start_pos < 0 || num_tokens <= 0 || start_pos > max_cache_len ||
+          num_tokens > max_cache_len - start_pos) {
+        return false;
+      }
+      const int64_t last_chunk_pos =
+          start_pos + ((num_tokens - 1) / ar_len) * ar_len;
+      return last_chunk_pos <=
+          std::min(max_prefill_past, position_capacity - ar_len);
+    }
   };
 
   MultimodalPromptProcessor(
@@ -42,6 +68,12 @@ class MultimodalPromptProcessor : public example::PromptProcessor {
   }
   int64_t get_num_layers() const {
     return metadata_.num_layers;
+  }
+
+  bool can_prefill(int64_t start_pos, int64_t num_tokens) const {
+    return is_bert() ? start_pos == 0
+                     : metadata_.can_prefill(
+                           start_pos, num_tokens, kv_manager_->max_cache_len());
   }
 
   /**
@@ -67,15 +99,22 @@ class MultimodalPromptProcessor : public example::PromptProcessor {
       const TensorStruct<float>& prompt_embedding,
       int64_t start_pos,
       bool dump_logits,
-      AttentionSinkRopeRunner* attention_sink_rope_runner);
+      AttentionSinkRopeRunner* attention_sink_rope_runner,
+      const std::vector<int32_t>* position_ids = nullptr,
+      std::optional<TextEmbeddingInput> text = std::nullopt);
 
   /**
    * @brief Get total I/O size in bytes (excluding the KV cache size)
    * @return Total I/O size in bytes.
    */
   inline const size_t total_prompt_processor_io_size_in_bytes() const {
-    return input_toks_.size + input_pos_.size + attention_mask_.size +
-        window_attention_mask_.size + logits_.size + input_embedding_.size;
+    return align_shared_buffer_allocation_size(input_toks_.size) +
+        align_shared_buffer_allocation_size(input_pos_.size) +
+        align_shared_buffer_allocation_size(attention_mask_.size) +
+        align_shared_buffer_allocation_size(window_attention_mask_.size) +
+        align_shared_buffer_allocation_size(logits_.size) +
+        align_shared_buffer_allocation_size(last_token_index_.size) +
+        align_shared_buffer_allocation_size(input_embedding_.size);
   }
 
  private:
@@ -108,12 +147,14 @@ class MultimodalPromptProcessor : public example::PromptProcessor {
       const TensorStruct<float>& prompt_embedding,
       int32_t num_prompt_tokens,
       int64_t prompt_pos,
-      int64_t start_pos);
+      int64_t start_pos,
+      const std::vector<int32_t>* position_ids);
 
   // metadata specific to multimodal
   Metadata metadata_;
 
   // Additional input for multimodal
   TensorStruct<float> input_embedding_;
+  TensorStruct<int32_t> last_token_index_{};
 };
 } // namespace example

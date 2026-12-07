@@ -345,8 +345,10 @@ def to_edge_transform_and_lower_to_qnn(
     module: Union[
         torch.nn.Module,
         torch.fx.GraphModule,
+        torch.export.ExportedProgram,
         Dict[str, torch.nn.Module],
         Dict[str, torch.fx.GraphModule],
+        Dict[str, torch.export.ExportedProgram],
     ],
     inputs: Union[Tuple[torch.Tensor], Dict[str, Tuple[torch.Tensor]]],
     compiler_specs: Union[List[Any], Dict[str, List[Any]]],
@@ -364,8 +366,9 @@ def to_edge_transform_and_lower_to_qnn(
     Transforms and lowers a given PyTorch module to the QNN backend.
 
     Args:
-        module (Union[torch.nn.Module, torch.fx.GraphModule,Dict[str, torch.nn.Module], Dict[str, torch.fx.GraphModule]]):
-            The PyTorch module or fx.GraphModule to be transformed.
+        module: Module, previously captured ExportedProgram, or a dictionary of
+            named methods of these types. An ExportedProgram keeps its input
+            shape constraints from capture.
         inputs (Union[Tuple[torch.Tensor], Dict[str, Tuple[torch.Tensor]]]):
             The input tensors for the module.
         compiler_specs (Union[List[Any], Dict[str, List[Any]]]):
@@ -471,12 +474,17 @@ def to_edge_transform_and_lower_to_qnn(
     }
 
     for graph_name, m in module.items():
-        ep = torch.export.export(
-            m,
-            inputs[graph_name],
-            dynamic_shapes=dynamic_shapes[graph_name],
-            strict=True,
-        )
+        if isinstance(m, torch.export.ExportedProgram):
+            if dynamic_shapes[graph_name] is not None:
+                raise ValueError("Specify dynamic shapes when capturing an ExportedProgram")
+            ep = m
+        else:
+            ep = torch.export.export(
+                m,
+                inputs[graph_name],
+                dynamic_shapes=dynamic_shapes[graph_name],
+                strict=True,
+            )
         option = generate_qnn_executorch_option(compiler_specs[graph_name])
         python_options = flatbuffer_to_option(option)
         backend_type = python_options.backend_options.backend_type
@@ -1331,6 +1339,7 @@ def get_soc_to_htp_arch_map():
         "SM8650": HtpArch.V75,
         "SM8750": HtpArch.V79,
         "SM8850": HtpArch.V81,
+        "SM8975": HtpArch.V85,
         "SSG2115P": HtpArch.V73,
         "SSG2125P": HtpArch.V73,
         "SXR1230P": HtpArch.V73,
@@ -1348,6 +1357,7 @@ def get_soc_to_htp_arch_map():
 def get_soc_to_lpai_hw_ver_map():
     return {
         "SM8850": LpaiHardwareVersion.V6,
+        "SM8975": LpaiHardwareVersion.V7,
         "SAR2230P": LpaiHardwareVersion.V6,
     }
 
@@ -1365,6 +1375,7 @@ def get_soc_to_chipset_map():
         "SM8650": QcomChipset.SM8650,
         "SM8750": QcomChipset.SM8750,
         "SM8850": QcomChipset.SM8850,
+        "SM8975": QcomChipset.SM8975,
         "SSG2115P": QcomChipset.SSG2115P,
         "SSG2125P": QcomChipset.SSG2125P,
         "SXR1230P": QcomChipset.SXR1230P,

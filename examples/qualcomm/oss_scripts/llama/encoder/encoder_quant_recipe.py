@@ -116,3 +116,26 @@ class GraniteSpeechEncoderQuantRecipe(EncoderQuantRecipe):
                 extra_kwargs={"block_size": (1, 32, 1)},
             )
         )
+
+
+class Qwen35VLEncoderQuantRecipe(EncoderQuantRecipe):
+    default_quant_dtype = QuantDtype.use_16a8w
+
+    def __init__(self, verbose: bool = False):
+        super().__init__()
+
+        self.recipe = QuantRecipe(
+            self.default_quant_dtype,
+            False,
+            act_observer=MinMaxObserver,
+            granularity=QuantGranularity.PER_TENSOR,
+            verbose=verbose,
+        ).add_node_target(
+            {
+                torch.ops.aten.linear.default,
+            },
+            QuantDtype.use_16a8w,
+            False,
+            act_observer=MinMaxObserver,
+            granularity=QuantGranularity.PER_CHANNEL,
+        )

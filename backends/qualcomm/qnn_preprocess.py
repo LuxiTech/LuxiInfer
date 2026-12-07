@@ -4,12 +4,16 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
+import copy
+import ctypes
+import gc
 import logging
+import sys
 from collections import defaultdict
 from typing import Dict, final, List
 
 import executorch.backends.qualcomm.python.PyQnnManagerAdaptor as PyQnnManager
-import torch  # noqa: F401
+import torch
 from executorch.backends.qualcomm._passes.qnn_pass_manager import (
     get_qnn_pass_manager_cls,
 )
@@ -45,6 +49,15 @@ DEFAULT_GRAPH_NAME = "forward"
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
+
+
+def _release_preprocess_temporaries():
+    gc.collect()
+    if sys.platform == "linux":
+        try:
+            ctypes.CDLL(None).malloc_trim(0)
+        except AttributeError:
+            pass
 
 
 def _check_io_binding(edge_program: ExportedProgram, nodes_to_wrappers) -> None:
@@ -92,6 +105,22 @@ def _check_io_binding(edge_program: ExportedProgram, nodes_to_wrappers) -> None:
 
 @final
 class QnnBackend(BackendDetails):
+    @classmethod
+    def copy_exported_program_for_preprocess(
+        cls,
+        edge_program: ExportedProgram,
+        compile_specs: List[CompileSpec],
+    ) -> ExportedProgram:
+        # Preprocessing rewrites graphs and replaces tensor entries, but does not
+        # mutate their contents. Keep those mappings isolated without copying weights.
+        tensor_memo = {
+            id(tensor): tensor
+            for values in (edge_program.state_dict, edge_program.constants)
+            for tensor in values.values()
+            if isinstance(tensor, torch.Tensor)
+        }
+        return copy.deepcopy(edge_program, tensor_memo)
+
     @staticmethod
     def _build_op_wrappers(
         edge_program: ExportedProgram,
@@ -105,10 +134,32 @@ class QnnBackend(BackendDetails):
                 # pop certain keys in meta for not affecting the passes in compilation
                 node.meta.pop(QCOM_AXIS_ORDER, "")
         # QNN Delegate Specific Passes
+        logger.info("QNN preprocess use_mha2sha=%s", use_mha2sha)
         graph_module = get_qnn_pass_manager_cls(
             backend_type
         )().transform_for_preprocess_pipeline(edge_program, use_mha2sha=use_mha2sha)
         assert graph_module is not None
+        if use_mha2sha:
+            has_sha_nodes = any(
+                node.op == "call_function"
+                and ("_h_" in node.name or node.name.endswith("_sha_concat"))
+                for node in graph_module.graph.nodes
+            )
+            has_attention_like_nodes = any(
+                node.op == "call_function"
+                and getattr(node.target, "__name__", "")
+                in {"_softmax.default", "_safe_softmax.default"}
+                for node in graph_module.graph.nodes
+            ) and any(
+                node.op == "call_function"
+                and getattr(node.target, "__name__", "") == "expand_copy.default"
+                for node in graph_module.graph.nodes
+            )
+            if not has_sha_nodes and has_attention_like_nodes:
+                logger.warning(
+                    "MHA2SHA was enabled but did not split this graph; "
+                    "attention softmax and expand nodes remain."
+                )
 
         nodes_to_wrappers = defaultdict(dict)
         node_visitors = get_node_visitors(
@@ -134,17 +185,14 @@ class QnnBackend(BackendDetails):
                         f"For {node}, {node.op}:{node.target.__name__} "
                         "is not supported in Qnn Delegate"
                     )
-                    try:
-                        op = unwrap_op_overload(node.target)
-                        context_loader_target = eval(
-                            f"torch.ops.{OpContextLoader.namespace}.{op.__name__}",
-                            globals().update(torch.__dict__),
-                        )
-                        assert op == context_loader_target, err_msg
-                        # if graph has context binary loader node, return directly
-                        return node.meta[OpContextLoader.meta_ctx_bin]
-                    except:
+                    op = unwrap_op_overload(node.target)
+                    if (
+                        getattr(op, "namespace", None) != OpContextLoader.namespace
+                        or OpContextLoader.meta_ctx_bin not in node.meta
+                    ):
                         raise RuntimeError(err_msg)
+                    # If the graph has a context binary loader node, return directly.
+                    return node.meta[OpContextLoader.meta_ctx_bin]
 
             elif node.op in [
                 "get_attr",
@@ -257,7 +305,13 @@ class QnnBackend(BackendDetails):
                             for py_op_wrapper in py_op_wrappers
                         ]
                     )
+                # TensorWrappers own constant data; only the preprocessing copy is released.
+                programs[i].state_dict.clear()
+                programs[i].constants.clear()
+                del py_op_wrappers
+                _release_preprocess_temporaries()
             if len(py_op_wrapper_list) == len(edge_programs.values()):
+                logger.info("Compiling QNN context for methods: %s", graph_names)
                 qnn_context_binary = qnn_manager.Compile(
                     graph_names, py_op_wrapper_list
                 )
@@ -269,12 +323,16 @@ class QnnBackend(BackendDetails):
                 assert (
                     len(qnn_context_binary) != 0
                 ), "Failed to generate Qnn context binary."
+                logger.info("QNN context compiled: %d bytes", len(qnn_context_binary))
                 qnn_manager.DestroyContext()
+                del py_op_wrapper_list
+                processed_bytes = bytes(qnn_context_binary)
+                del qnn_context_binary
                 # methods should share the same context binary for current partition
                 for key in edge_programs.keys():
                     all_processed_results[key].append(
                         PreprocessResult(
-                            processed_bytes=bytes(qnn_context_binary),
+                            processed_bytes=processed_bytes,
                             debug_handle_map=debug_handle_builder.get_delegate_mapping(),
                         )
                     )

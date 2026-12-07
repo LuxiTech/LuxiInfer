@@ -38,6 +38,15 @@
 
 # Keep LlmCallback interface methods (invoked from native code).
 -keep interface org.pytorch.executorch.extension.llm.LlmCallback { *; }
+-keep class org.pytorch.executorch.extension.llm.Utf8TokenStream { *; }
 
 # Keep AsrCallback interface methods (invoked from native code).
 -keep interface org.pytorch.executorch.extension.asr.AsrCallback { *; }
+
+# Qwen35 MoE has a separate JNI DSO and a private streaming byte callback.
+-keep class org.pytorch.executorch.extension.llm.Qwen35MoeModule { *; }
+-keep class org.pytorch.executorch.extension.llm.Qwen35MoeModule$Stream { *; }
+
+# Dense QNN methods and UTF-8 byte callbacks are looked up from JNI.
+-keep class org.pytorch.executorch.extension.llm.Qwen35DenseModule { *; }
+-keep class org.pytorch.executorch.extension.llm.Qwen35DenseModule$* { *; }

@@ -8,6 +8,7 @@ import argparse
 import json
 import logging
 import re
+from pathlib import Path
 from typing import Dict, List
 
 from executorch.examples.qualcomm.oss_scripts.llama import LLMModelConfig
@@ -18,7 +19,7 @@ from executorch.examples.qualcomm.oss_scripts.llama.decoder_constants import (
 from pytorch_tokenizers import get_tokenizer, TiktokenTokenizer
 from pytorch_tokenizers.llama2c import Llama2cTokenizer as SentencePieceTokenizer
 
-from transformers import AutoTokenizer
+from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
 
 # Generic special tokens for multimodality, used for runtime identification.
@@ -37,6 +38,21 @@ VLM_SPECIAL_TOKENS = {
         IMG_TOKEN: "<IMG_CONTEXT>",
         "fake_wrap_start": "<img>",
         "fake_wrap_end": "</img>",
+    },
+    "qwen3_5-0_8b": {
+        IMG_TOKEN: "<|image_pad|>",
+        "fake_wrap_start": "",
+        "fake_wrap_end": "",
+    },
+    "qwen3_5-2b": {
+        IMG_TOKEN: "<|image_pad|>",
+        "fake_wrap_start": "",
+        "fake_wrap_end": "",
+    },
+    "qwen3_5-4b": {
+        IMG_TOKEN: "<|image_pad|>",
+        "fake_wrap_start": "",
+        "fake_wrap_end": "",
     },
 }
 # Special tokens for Audio-Language Model
@@ -59,14 +75,22 @@ class TokenizerWrapper:
     which are processed and transformed into runtime format based on the specific model requirements.
     """
 
-    def __init__(self, control_args: argparse.Namespace, config: LLMModelConfig):
+    def __init__(
+        self,
+        control_args: argparse.Namespace,
+        config: LLMModelConfig,
+        *,
+        runtime_only: bool = False,
+    ):
         self.artifact = control_args.artifact
         self.decoder_model = control_args.decoder_model
         self.verbose = control_args.verbose
 
         self.control_args = control_args
         self.config = config
-        self.repo_id = config.repo_id
+        self.repo_id = (
+            getattr(control_args, "source_safetensors", None) or config.repo_id
+        )
         self._instruct_model = config.instruct_model
 
         self.tokenizer = None
@@ -80,10 +104,10 @@ class TokenizerWrapper:
         self.vocab_size = model_args.get("text_config", model_args)["vocab_size"]
 
         self.runtime_tokenizer_path = self._init_tokenizer(
-            control_args.tokenizer_model, control_args.tokenizer_bin
+            control_args.tokenizer_model, control_args.tokenizer_bin, runtime_only
         )
 
-    def _init_tokenizer(self, tokenizer_model, tokenizer_bin) -> str:
+    def _init_tokenizer(self, tokenizer_model, tokenizer_bin, runtime_only) -> str:
         if self.decoder_model in {"stories110m", "stories260k"}:
             path, self.tokenizer = self._from_tokenizer_model_and_bin(
                 tokenizer_model, tokenizer_bin
@@ -91,7 +115,9 @@ class TokenizerWrapper:
         elif "llama3_2" in self.decoder_model:
             path, self.tokenizer = self._from_tokenizer_model(tokenizer_model)
         else:
-            path, self.tokenizer, self.chat_template = self._from_hf()
+            path, self.tokenizer, self.chat_template = self._from_hf(
+                tokenizer_model, runtime_only=runtime_only
+            )
         return path
 
     def _from_tokenizer_model_and_bin(self, tokenizer_model, tokenizer_bin):
@@ -111,26 +137,61 @@ class TokenizerWrapper:
         runtime_tokenizer_path = tokenizer_model
         return runtime_tokenizer_path, tokenizer
 
-    def _from_hf(self):
-        tokenizer = AutoTokenizer.from_pretrained(self.repo_id)
+    def _from_hf(self, tokenizer_model=None, *, runtime_only=False):
+        source = Path(tokenizer_model) if tokenizer_model else None
+        tokenizer_json = None
+        if source is not None and source.suffix == ".json" and not source.is_dir():
+            tokenizer_json = source
+        elif self.control_args.pre_gen_pte:
+            directory = source or Path(self.control_args.pre_gen_pte)
+            if (directory / "tokenizer.json").is_file():
+                tokenizer_json = directory / "tokenizer.json"
+
+        if tokenizer_json is not None:
+            tokenizer_json = tokenizer_json.resolve(strict=True)
+            if runtime_only and self.control_args.pre_gen_pte:
+                return str(tokenizer_json), None, None
+            tokenizer = PreTrainedTokenizerFast.from_pretrained(
+                str(tokenizer_json.parent),
+                tokenizer_file=str(tokenizer_json),
+                local_files_only=True,
+            )
+        else:
+            if source is None and self.repo_id is None:
+                raise ValueError(
+                    "Provide --tokenizer_model or --source_safetensors for "
+                    f"{self.decoder_model} to load the tokenizer."
+                )
+            tokenizer = AutoTokenizer.from_pretrained(
+                tokenizer_model or self.repo_id,
+                local_files_only=tokenizer_model is not None,
+            )
         chat_template = (
             tokenizer.apply_chat_template
-            if hasattr(tokenizer, "apply_chat_template") and self._instruct_model
+            if self._instruct_model and tokenizer.chat_template
             else None
         )
-        tokenizer_artifacts = tokenizer.save_pretrained(self.artifact)
-        tokenizer_config = tokenizer_artifacts[0]
-        if self.decoder_model == "glm-1_5b":
-            with open(tokenizer_config, "r+") as file:
-                data = json.load(file)
-                # Verified with HF flow and it uses <|user|> as eos condition
-                data["bos_token"] = "<|user|>"
-                data["eos_token"] = "<|user|>"
-                file.seek(0)
-                json.dump(data, file, indent=4)
-                file.truncate()
-        runtime_tokenizer_path = tokenizer_artifacts[-1]
+
+        if tokenizer_json is not None and self.control_args.pre_gen_pte:
+            runtime_tokenizer_path = str(tokenizer_json)
+            config_path = tokenizer_json.with_name("tokenizer_config.json")
+            tokenizer_config = str(config_path) if config_path.is_file() else None
+        else:
+            tokenizer_artifacts = tokenizer.save_pretrained(self.artifact)
+            tokenizer_config = tokenizer_artifacts[0]
+            runtime_tokenizer_path = tokenizer_artifacts[-1]
+            if self.decoder_model == "glm-1_5b":
+                with open(tokenizer_config, "r+") as file:
+                    data = json.load(file)
+                    # Verified with HF flow and it uses <|user|> as eos condition
+                    data["bos_token"] = "<|user|>"
+                    data["eos_token"] = "<|user|>"
+                    file.seek(0)
+                    json.dump(data, file, indent=4)
+                    file.truncate()
+
         tokenizer = get_tokenizer(runtime_tokenizer_path, tokenizer_config)
+
         if self.decoder_model == "codegen2_1b":
             # Override the default BOS and EOS token IDs for codegen2_1b
             tokenizer.bos_id = 1

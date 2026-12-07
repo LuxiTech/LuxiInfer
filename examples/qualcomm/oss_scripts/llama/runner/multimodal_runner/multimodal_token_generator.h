@@ -28,6 +28,7 @@ class MultimodalTokenGenerator : public example::TokenGenerator {
     int sliding_window;
     CacheMode cache_mode;
     int32_t embedding_dim = 0;
+    int32_t position_id_dim = 1;
   };
 
   // Constructor with embedding generator support
@@ -54,8 +55,16 @@ class MultimodalTokenGenerator : public example::TokenGenerator {
       override;
 
   inline const size_t total_token_generator_io_size_in_bytes() const {
-    return input_toks_.size + input_pos_.size + attention_mask_.size +
-        window_attention_mask_.size + logits_.size + input_embedding_.size;
+    return align_shared_buffer_allocation_size(input_toks_.size) +
+        align_shared_buffer_allocation_size(input_pos_.size) +
+        align_shared_buffer_allocation_size(attention_mask_.size) +
+        align_shared_buffer_allocation_size(window_attention_mask_.size) +
+        align_shared_buffer_allocation_size(logits_.size) +
+        align_shared_buffer_allocation_size(input_embedding_.size);
+  }
+
+  void set_position_delta(int32_t position_delta) {
+    position_delta_ = position_delta;
   }
 
  protected:
@@ -70,6 +79,7 @@ class MultimodalTokenGenerator : public example::TokenGenerator {
 
   // Additional members specific to multimodal
   TensorStruct<float> input_embedding_;
+  int32_t position_delta_{0};
 
  private:
   // Reuse members from token_generator
@@ -88,7 +98,9 @@ class MultimodalTokenGenerator : public example::TokenGenerator {
    * @param cur_token Current token.
    * @param start_pos Starting position.
    */
-  void prepare_io(uint64_t cur_token, int64_t start_pos) override;
+  executorch::runtime::Error prepare_io(
+      uint64_t cur_token,
+      int64_t start_pos) override;
 
   // metadata specific to multimodal
   Metadata metadata_;

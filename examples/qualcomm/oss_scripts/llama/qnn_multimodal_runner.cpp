@@ -14,7 +14,12 @@
  *
  */
 
+#ifdef __ANDROID__
+#include <executorch/backends/qualcomm/runtime/QnnDevice.h>
+#include <executorch/backends/qualcomm/runtime/QnnModelStore.h>
+#endif
 #include <executorch/backends/qualcomm/runtime/QnnExecuTorch.h>
+#include <executorch/examples/qualcomm/oss_scripts/llama/runner/cli_options.h>
 #include <executorch/examples/qualcomm/oss_scripts/llama/runner/multimodal_runner/chat_template.h>
 #include <executorch/examples/qualcomm/oss_scripts/llama/runner/multimodal_runner/encoder.h>
 #include <executorch/examples/qualcomm/oss_scripts/llama/runner/multimodal_runner/multimodal_runner.h>
@@ -26,6 +31,7 @@
 #include <executorch/runtime/platform/log.h>
 #include <gflags/gflags.h>
 
+#include <cstdlib>
 #include <fstream>
 #include <vector>
 
@@ -36,10 +42,14 @@ using ::executorch::extension::llm::make_audio_input;
 using ::executorch::extension::llm::make_image_input;
 using ::executorch::extension::llm::make_text_input;
 using executorch::extension::llm::MultimodalInput;
-using executorch::runtime::MethodMeta;
-using executorch::runtime::Result;
+using executorch::runtime::Error;
 
 // Model paths
+#ifdef __ANDROID__
+DEFINE_bool(device_info, false, "Print the detected Qualcomm device and exit.");
+DEFINE_string(model_store, "", "Root of the per-SoC model directories.");
+DEFINE_string(model_id, "", "Model directory name inside the device's SoC directory.");
+#endif
 DEFINE_string(
     tok_embedding_path,
     "tok_embedding.pte",
@@ -59,6 +69,7 @@ DEFINE_string(
     output_path,
     "outputs.txt",
     "Executorch inference data output path.");
+DEFINE_string(stats_output_path, "", "Write one Stats JSON record per turn.");
 DEFINE_string(
     performance_output_path,
     "inference_speed.txt",
@@ -69,6 +80,10 @@ DEFINE_string(
     "If path is provided, program will dump all logits generated.");
 
 // Model configuration
+DEFINE_string(
+    op_package_dir,
+    "",
+    "Directory containing deployed QNN op packages.");
 DEFINE_string(decoder_model_version, "llama3", "The decoder model version.");
 DEFINE_string(
     prompt,
@@ -89,6 +104,14 @@ DEFINE_string(
 DEFINE_string(system_prompt, "", "System prompt for the model.");
 
 // Generation parameters
+DEFINE_bool(
+    ignore_eos,
+    false,
+    "Ignore EOS and continue to seq_len for fixed-length benchmarking.");
+DEFINE_double(
+    repetition_penalty,
+    1.0,
+    "Penalty for tokens in the most recent 256 prompt/generated tokens; >= 1.0, 1.0 disables it. Runtime only.");
 DEFINE_double(
     temperature,
     0.0f,
@@ -137,7 +160,7 @@ std::vector<std::string> CollectPrompts(int argc, char** argv) {
   return prompts;
 }
 
-void start_multimodal_runner(
+Error start_multimodal_runner(
     std::unique_ptr<executorch::extension::Module> encoder,
     std::unique_ptr<executorch::extension::Module> tok_embedding,
     std::unique_ptr<executorch::extension::Module> text_decoder,
@@ -162,14 +185,15 @@ void start_multimodal_runner(
       FLAGS_shared_buffer,
       FLAGS_ngram,
       FLAGS_window,
-      FLAGS_gcap);
+      FLAGS_gcap,
+      static_cast<float>(FLAGS_repetition_penalty));
 
-  auto model_version = runner.get_model_version().get();
+  ET_ASSIGN_OR_RETURN(model_version, runner.get_model_version());
 
   // Prepare output buffer (similar to qnn_llama_runner.cpp)
   std::vector<char> buf;
   buf.reserve(5 * FLAGS_seq_len); // assume each token is around 5 char
-  std::ofstream fout(FLAGS_output_path.c_str());
+  auto stats_callback = example::turn_stats_writer(FLAGS_stats_output_path);
   auto callback = [&](const std::string& piece) {
     for (const char c : piece) {
       buf.push_back(c);
@@ -177,7 +201,7 @@ void start_multimodal_runner(
   };
   executorch::extension::llm::GenerationConfig config;
   config.echo = true;
-  config.ignore_eos = false;
+  config.ignore_eos = FLAGS_ignore_eos;
   config.max_new_tokens = -1;
   config.warming = false;
   config.seq_len = FLAGS_seq_len;
@@ -193,9 +217,8 @@ void start_multimodal_runner(
         !FLAGS_audio_path.empty(), "For ALM, please specify audio path.");
     audio_raw_files = example::load_raw_files(FLAGS_audio_path.c_str());
   }
-  if (modality_of(model_version) == example::Modality::kVision) {
-    ET_CHECK_MSG(
-        !FLAGS_image_path.empty(), "For VLM, please specify image path.");
+  if (modality_of(model_version) == example::Modality::kVision &&
+      !FLAGS_image_path.empty()) {
     image_raw_files = example::load_raw_files(FLAGS_image_path.c_str());
   }
 
@@ -204,16 +227,19 @@ void start_multimodal_runner(
       prepare_messages(prompts, image_raw_files, audio_raw_files);
 
   // 3. Get expected input size/dtype for encoder
-  Result<MethodMeta> method_meta = runner.get_encoder_method_meta();
-  auto input_meta_result = method_meta->input_tensor_meta(0);
+  ET_ASSIGN_OR_RETURN(method_meta, runner.get_encoder_method_meta());
+  ET_ASSIGN_OR_RETURN(input_meta, method_meta.input_tensor_meta(0));
   std::vector<int32_t> expected_size(
-      input_meta_result->sizes().begin(), input_meta_result->sizes().end());
-  ScalarType expected_dtype = input_meta_result->scalar_type();
+      input_meta.sizes().begin(), input_meta.sizes().end());
+  ScalarType expected_dtype = input_meta.scalar_type();
 
   // TODO: add use_tokenized_prompt for enable running static Llama models
   // inside LlamaDemo Android
   //  4. generate tokens & store inference output
   for (int i = 0; i < FLAGS_num_iters; i++) {
+    if (i > 0) {
+      runner.reset();
+    }
     for (size_t j = 0; j < messages.size(); ++j) {
       const auto& prompt = messages[j].text;
       const std::vector<std::string> files_path = messages[j].files_path;
@@ -237,25 +263,53 @@ void start_multimodal_runner(
         }
       }
 
-      // 4.2 apply chat template for text input
-      std::string formatted_prompt =
-          apply_chat_template(prompt, FLAGS_system_prompt, model_version);
-      inputs.emplace_back(make_text_input(formatted_prompt));
-
-      // 4.3 dispatch inputs into correct order
-      inputs = dispatch_inputs(inputs, formatted_prompt);
+      inputs = format_chat_inputs(
+          std::move(inputs),
+          prompt,
+          FLAGS_system_prompt,
+          model_version,
+          j ? std::optional<bool>(runner.reached_eos()) : std::nullopt);
 
       // 4.4 generate text
-      runner.generate(inputs, config, callback);
+      ET_CHECK_OK_OR_RETURN_ERROR(
+          runner.generate(inputs, config, callback, stats_callback));
     }
   }
+  std::ofstream fout(FLAGS_output_path);
   fout.write(buf.data(), buf.size());
-  fout.close();
+  return Error::Ok;
 }
 
 int main(int argc, char** argv) {
   std::vector<std::string> prompts = CollectPrompts(argc, argv);
   gflags::ParseCommandLineFlags(&argc, &argv, true);
+#ifdef __ANDROID__
+  using namespace executorch::backends::qnn;
+  const auto& device = DeviceProbe::detect(FLAGS_op_package_dir);
+  if (FLAGS_device_info) {
+    printf("%s v%u %s ExecuTorch %s\n", device.soc_model, device.htp_arch,
+           device.android_abi, device.runtime_version);
+    return 0;
+  }
+  if (!FLAGS_model_store.empty() || !FLAGS_model_id.empty()) {
+    try {
+      const auto root = model_store::resolve_directory(
+          device, FLAGS_model_store, FLAGS_model_id, FLAGS_op_package_dir);
+      DeviceResolver::validate_deltanet_package(device, FLAGS_op_package_dir);
+      FLAGS_decoder_path =
+          model_store::require_file(root / "hybrid_llama_qnn.pte");
+      FLAGS_tokenizer_path = model_store::require_file(root / "tokenizer.json");
+      FLAGS_tok_embedding_path =
+          model_store::require_file(root / "tok_embedding_qnn.pte");
+      FLAGS_encoder_path =
+          model_store::require_file(root / "vision_encoder_qnn.pte");
+    } catch (const std::exception& error) {
+      fprintf(stderr, "%s\n", error.what());
+      return 1;
+    }
+  }
+#endif
+  example::set_op_package_directory(FLAGS_op_package_dir);
   if (!gflags::GetCommandLineFlagInfoOrDie("prompt").is_default &&
       !gflags::GetCommandLineFlagInfoOrDie("tokenized_prompt").is_default) {
     ET_CHECK_MSG(false, "Only provide prompt or tokenized_input but not both.");
@@ -288,11 +342,11 @@ int main(int argc, char** argv) {
           executorch::extension::Module::LoadMode::MmapUseMlockIgnoreErrors);
 
   // Start runner
-  start_multimodal_runner(
+  const auto status = start_multimodal_runner(
       std::move(encoder),
       std::move(tok_embedding),
       std::move(text_decoder),
       prompts);
 
-  return 0;
+  return status == Error::Ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -30,6 +30,7 @@ class MultimodalLhdTokenGenerator : public example::MultimodalTokenGenerator {
     int sliding_window;
     CacheMode cache_mode;
     int32_t embedding_dim = 0;
+    int32_t position_id_dim = 1;
   };
   MultimodalLhdTokenGenerator(
       tokenizers::Tokenizer* tokenizer,
@@ -57,7 +58,8 @@ class MultimodalLhdTokenGenerator : public example::MultimodalTokenGenerator {
                 metadata.use_int64_token,
                 metadata.sliding_window,
                 metadata.cache_mode,
-                metadata.embedding_dim},
+                metadata.embedding_dim,
+                metadata.position_id_dim},
             stats,
             std::move(method_meta)),
         tok_embedding_runner_(embedding_runner),
@@ -105,7 +107,8 @@ class MultimodalLhdTokenGenerator : public example::MultimodalTokenGenerator {
       int32_t seq_len,
       std::function<void(const std::string&)> token_callback,
       bool dump_logits,
-      AttentionSinkRopeRunner* attention_sink_rope_runner) override;
+      AttentionSinkRopeRunner* attention_sink_rope_runner,
+      bool ignore_eos = false) override;
 
  private:
   // Bring base class's virtual prepare_io into scope so the overload below
@@ -116,7 +119,7 @@ class MultimodalLhdTokenGenerator : public example::MultimodalTokenGenerator {
    * @param cur_token Current token.
    * @param start_pos Starting position.
    */
-  void prepare_io(
+  executorch::runtime::Error prepare_io(
       std::vector<uint64_t> input_tokens,
       std::vector<int32_t> input_pos);
   void init_attention_mask(int32_t n_past);

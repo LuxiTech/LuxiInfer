@@ -5,9 +5,20 @@
 # LICENSE file in the root directory of this source tree.
 
 import itertools
+import mmap
 from typing import Iterator, Optional
 
-from executorch.exir._serialize._program import deserialize_pte_binary
+from executorch.exir._serialize._flatbuffer_program import (
+    _patch_generated_flatbuffer_aliases,
+)
+from executorch.exir._serialize._program import (
+    _ExtendedHeader,
+    _flatbuffer_to_program,
+    _get_extended_header,
+)
+from executorch.exir._serialize.generated.executorch_flatbuffer.Program import (
+    Program as FlatBufferProgram,
+)
 from torch.utils.data import DataLoader
 
 
@@ -16,6 +27,31 @@ def safe_dataloader_iter(dataloader: Optional[DataLoader]) -> Iterator:
     if dataloader is not None:
         return itertools.chain(dataloader, itertools.repeat([]))
     return itertools.repeat([])
+
+
+def read_pte_methods(pte_path: str) -> dict:
+    with open(pte_path, "rb") as f:
+        header = _get_extended_header(f.read(_ExtendedHeader.NUM_HEAD_BYTES))
+        f.seek(0)
+        # Delegate and weight segments can be gigabytes. The execution plans
+        # and constant methods are in the initial flatbuffer.
+        size = header.program_size if header is not None and header.is_valid() else -1
+        program = _flatbuffer_to_program(f.read(size))
+    return {method.name: method for method in program.execution_plan}
+
+
+def pte_has_method(pte_path: str, name: str) -> bool:
+    # Read only the plan names, including when a legacy PTE has inline weights.
+    _patch_generated_flatbuffer_aliases()
+    with open(pte_path, "rb") as file, mmap.mmap(
+        file.fileno(), 0, access=mmap.ACCESS_READ
+    ) as mapped:
+        program = FlatBufferProgram.GetRootAs(mapped)
+        encoded_name = name.encode()
+        return any(
+            program.ExecutionPlan(index).Name() == encoded_name
+            for index in range(program.ExecutionPlanLength())
+        )
 
 
 def retrieve_info_from_pte(pte_path: str) -> dict:
@@ -27,11 +63,7 @@ def retrieve_info_from_pte(pte_path: str) -> dict:
     logits_zero_point = None
     kv_io_bit_width = 32
 
-    with open(pte_path, "rb") as f:
-        program_data = f.read()
-        program = deserialize_pte_binary(program_data).program
-
-    for method in program.execution_plan:
+    for method in read_pte_methods(pte_path).values():
         if method.name == "get_vocab_size":
             # pyre-ignore
             output_vocab_size = method.values[0].val.int_val
