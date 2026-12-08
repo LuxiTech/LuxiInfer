@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/luxiinfer-banner.png" width="100%" alt="LuxiInfer — High-Performance On-Device AI" />
+  <img src="assets/luxiinfer-banner.jpg" width="100%" alt="LuxiInfer — High-Performance On-Device AI" />
 </p>
 
 <h1 align="center">LuxiInfer</h1>
